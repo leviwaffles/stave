@@ -100,8 +100,13 @@ fun ReaderScreen(
     onEditPages: (Long) -> Unit = {},
     /** [scoreId] is null for a pause or note. */
     onOpenSetlistEntry: (setlistId: Long, entryIndex: Int, scoreId: Long?, atEnd: Boolean) -> Unit = { _, _, _, _ -> },
+    /** The score turned out to be composed: show it in the notation viewer. */
+    onComposed: (Long) -> Unit = {},
 ) {
     val score by viewModel.score.collectAsStateWithLifecycle()
+    LaunchedEffect(score?.sourceType) {
+        score?.takeIf { it.sourceType == com.stave.domain.model.SourceType.COMPOSED }?.let { onComposed(it.id) }
+    }
     val pages by viewModel.pages.collectAsStateWithLifecycle()
     val links by viewModel.links.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()

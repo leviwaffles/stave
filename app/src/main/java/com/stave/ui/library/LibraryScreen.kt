@@ -140,7 +140,10 @@ fun LibraryScreen(
     onStartImport: (ImportRequest) -> Unit = {},
     onEditPages: (Long) -> Unit = {},
     onCaptureScreen: () -> Unit = {},
+    /** A new composed score was created: open it. */
+    onOpenComposed: (Long) -> Unit = {},
 ) {
+    var writing by remember { mutableStateOf(false) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val setlists by viewModel.setlists.collectAsStateWithLifecycle()
     val collections by viewModel.collections.collectAsStateWithLifecycle()
@@ -294,7 +297,11 @@ fun LibraryScreen(
                 onPick = { kind ->
                     haptics.tap()
                     fabOpen = false
-                    if (kind == ImportKind.SCREEN) onCaptureScreen() else importer.launch(kind)
+                    when (kind) {
+                        ImportKind.SCREEN -> onCaptureScreen()
+                        ImportKind.WRITE -> writing = true
+                        else -> importer.launch(kind)
+                    }
                 },
             )
         }
@@ -333,6 +340,14 @@ fun LibraryScreen(
         }
     }
 
+    if (writing) {
+        com.stave.ui.notation.NewScoreSheet(
+            viewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
+            onDismiss = { writing = false },
+            onCreated = { id -> writing = false; onOpenComposed(id) },
+        )
+    }
+
     when (val s = sheet) {
         null -> Unit
         is LibrarySheet.FacetPicker -> FacetPickerSheet(s.facet, state, onFilter = viewModel::setFilter, onDismiss = { sheet = null })
@@ -354,13 +369,18 @@ fun LibraryScreen(
             onCreate = { name -> sheet = null; viewModel.createSetlistAndAdd(name, s.ids) },
             onDismiss = { sheet = null },
         )
-        is LibrarySheet.Share -> ShareScoresSheet(s.ids, onDismiss = { sheet = null; viewModel.clearSelection() }, onMessage = viewModel::say)
+        is LibrarySheet.Share -> ShareScoresSheet(
+            s.ids,
+            // Written music shares as a Stave file; PDF export of it comes with the exporting tools.
+            formats = if (state.selectedScores.any { it.sourceType == com.stave.domain.model.SourceType.COMPOSED }) listOf(com.stave.data.export.ShareFormat.STAVE) else com.stave.data.export.ShareFormat.entries,
+            onDismiss = { sheet = null; viewModel.clearSelection() }, onMessage = viewModel::say)
         is LibrarySheet.Details -> ScoreDetailsSheet(
             score = s.score,
             onSave = { updated -> sheet = null; viewModel.updateScore(updated); viewModel.clearSelection() },
             onDismiss = { sheet = null },
             suggestions = state.suggestions,
-            onEditPages = { sheet = null; viewModel.clearSelection(); onEditPages(s.score.id) },
+            // Composed scores have no pages to edit.
+            onEditPages = if (s.score.sourceType == com.stave.domain.model.SourceType.COMPOSED) null else ({ sheet = null; viewModel.clearSelection(); onEditPages(s.score.id) }),
         )
         is LibrarySheet.ConfirmDelete -> ConfirmDialog(
             title = "Delete ${plural(s.ids.size, "score")}?",

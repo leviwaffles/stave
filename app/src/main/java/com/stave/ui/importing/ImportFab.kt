@@ -1,5 +1,6 @@
 package com.stave.ui.importing
 
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -57,6 +58,7 @@ import com.stave.ui.theme.StaveTheme
 private data class FabOption(val kind: ImportKind, val label: String, val icon: ImageVector)
 
 private val Options = listOf(
+    FabOption(ImportKind.WRITE, "Write music", Icons.Outlined.EditNote),
     FabOption(ImportKind.SCREEN, "Capture screen", Icons.Outlined.CropFree),
     FabOption(ImportKind.LINK, "From a link", Icons.Outlined.Link),
     FabOption(ImportKind.FILES, "PDFs & files", Icons.Outlined.FileOpen),

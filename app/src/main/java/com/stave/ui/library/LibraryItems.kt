@@ -1,5 +1,6 @@
 package com.stave.ui.library
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -92,7 +93,8 @@ fun ScoreCard(
             .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")
             .semantics(mergeDescendants = true) {
                 this.selected = selected
-                if (s.favorite) stateDescription = "Favorite"
+                // The badge itself is silent; say it once here.
+                stateDescription = listOfNotNull("Composed".takeIf { s.sourceType == com.stave.domain.model.SourceType.COMPOSED }, "Favorite".takeIf { s.favorite }).joinToString(", ")
             }
             .padding(6.dp),
     ) {
@@ -104,6 +106,7 @@ fun ScoreCard(
                 .padding(inset.coerceAtLeast(0.dp)), // the spring overshoots below zero on release
         ) {
             ScoreThumbnail(s.thumbnailPath, Modifier.fillMaxSize().sharedElement(sharedKey))
+            if (s.sourceType == com.stave.domain.model.SourceType.COMPOSED) ComposedBadge(Modifier.align(Alignment.BottomStart).padding(6.dp))
             if (s.favorite) {
                 Icon(
                     Icons.Outlined.Star, contentDescription = null, tint = accent,
@@ -129,6 +132,20 @@ fun ScoreCard(
             )
         }
     }
+}
+
+/** Marks scores written in Stave's notation editor. */
+@Composable
+fun ComposedBadge(modifier: Modifier = Modifier) {
+    Text(
+        "COMPOSED",
+        style = MaterialTheme.typography.labelSmall,
+        color = StaveTheme.colors.onAccent,
+        modifier = modifier
+            .background(StaveTheme.colors.accent, RoundedCornerShape(4.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .clearAndSetSemantics { },
+    )
 }
 
 @Composable
@@ -215,7 +232,8 @@ fun ScoreRow(
                 .semantics(mergeDescendants = true) {
                     this.selected = selected
                     contentDescription = listOf(s.title, s.composer).filter { it.isNotBlank() }.joinToString(", ") +
-                        if (s.favorite) ", favorite" else ""
+                        if (s.favorite) ", favorite" else "" +
+                        if (s.sourceType == com.stave.domain.model.SourceType.COMPOSED) ", composed" else ""
                 }
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -227,7 +245,7 @@ fun ScoreRow(
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Text(highlighted(s.title, match.titleRanges), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val sub = listOf(s.composer, s.metaLine()).filter { it.isNotBlank() }.joinToString(" — ")
+                val sub = listOf(if (s.sourceType == com.stave.domain.model.SourceType.COMPOSED) "Composed" else "", s.composer, s.metaLine()).filter { it.isNotBlank() }.joinToString(" — ")
                 if (sub.isNotBlank()) {
                     val composerRanges = match.composerRanges
                     Text(highlighted(sub, if (s.composer.isNotBlank()) composerRanges else emptyList()), style = SubtleText, maxLines = 1, overflow = TextOverflow.Ellipsis)

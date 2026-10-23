@@ -1,7 +1,7 @@
 package com.stave.domain.model
 
-/** Where a score's pages came from. */
-enum class SourceType { PDF, IMAGE, CAMERA, OVERLAY }
+/** Where a score came from. COMPOSED scores were written in Stave's notation editor. */
+enum class SourceType { PDF, IMAGE, CAMERA, OVERLAY, COMPOSED }
 
 /**
  * A piece of sheet music in the library. File paths are absolute paths inside app-internal

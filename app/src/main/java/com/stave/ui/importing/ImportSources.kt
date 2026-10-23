@@ -45,7 +45,8 @@ import com.stave.ui.components.SubtleText
 import com.stave.ui.components.staveFieldColors
 
 /** Ways into the library. SCREEN is handled by the caller (it starts the capture overlay). Backup restore joins in its own phase. */
-enum class ImportKind { CAMERA, PHOTOS, FILES, LINK, SCREEN }
+/** The + menu's choices. WRITE starts a new score in the notation editor rather than importing. */
+enum class ImportKind { CAMERA, PHOTOS, FILES, LINK, SCREEN, WRITE }
 
 class ImportLauncher internal constructor(private val open: (ImportKind) -> Unit) {
     fun launch(kind: ImportKind) = open(kind)
@@ -106,7 +107,7 @@ fun rememberImportLauncher(onRequest: (ImportRequest) -> Unit, onError: (String)
                     ImportKind.FILES -> documents.launch(arrayOf("application/pdf", "image/*", "application/zip", "application/octet-stream"))
                     ImportKind.LINK -> askingLink = true
                     ImportKind.CAMERA -> startScanner(context, onError) { sender -> scanner.launch(IntentSenderRequest.Builder(sender).build()) }
-                    ImportKind.SCREEN -> Unit
+                    ImportKind.SCREEN, ImportKind.WRITE -> Unit // handled by the library screen
                 }
             } catch (e: ActivityNotFoundException) {
                 onError("No app on this device can do that")

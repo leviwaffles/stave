@@ -318,18 +318,9 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         }
     }
 
+    /** Tempo marks are placed once the music is drawn, so they can clear whatever is below them. */
     private fun drawTempo(out: Builder, tempo: Tempo?, x: Double) {
-        tempo ?: return
-        var tx = x
-        if (tempo.text.isNotBlank()) {
-            out.text(tempo.text, tx, -2.6, 1.8, TextFace.PLAIN_BOLD)
-            tx += tempo.text.length * 1.05 + 0.8
-        }
-        val note = metGlyph(tempo.beat.type)
-        out.glyph(note, tx, -2.8, null, size = 0.85)
-        tx += note.width * 0.85
-        repeat(tempo.beat.dots) { out.glyph(Glyph.MET_AUGMENTATION_DOT, tx + 0.2, -2.8, null, size = 0.85); tx += 0.6 }
-        out.text(" = ${tempo.bpm}", tx, -2.6, 1.8, TextFace.PLAIN)
+        if (tempo != null) out.tempos += tempo to x
     }
 
     private fun drawBarline(out: Builder, type: Barline, x: Double): Double {
@@ -416,7 +407,38 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         fun text(s: String, x: Double, y: Double, size: Double, face: TextFace) { items += TextItem(s, x, y, size, face) }
         fun hit(id: ElementId, box: Box, description: String, measure: Int) { hits += HitTarget(id, box, description, measure) }
 
+        val tempos = ArrayList<Pair<Tempo, Double>>()
+
+        /**
+         * Tempo mark at [x]: words, then the beat note and "= bpm". It sits above the highest ink
+         * under it (high notes, ledger lines), and never lower than just above the staff.
+         */
+        private fun placeTempo(tempo: Tempo, x: Double) {
+            val size = 1.8
+            val charW = size * 0.62 // IBM Plex Mono advances 0.6 em per character
+            val wordsW = if (tempo.text.isBlank()) 0.0 else tempo.text.length * charW + 0.9
+            val note = metGlyph(tempo.beat.type)
+            val width = wordsW + note.width * 0.85 + tempo.beat.dots * 0.6 + (tempo.bpm.toString().length + 3) * charW
+            val inkTop = items.filter { it !is TextItem }.mapNotNull { inkSpan(it) }
+                .filter { (l, r, _) -> r > x - 0.5 && l < x + width + 0.5 }.minOfOrNull { it.third } ?: 0.0
+            val baseline = minOf(-1.6, inkTop - 1.2)
+            var tx = x
+            if (tempo.text.isNotBlank()) { text(tempo.text, tx, baseline, size, TextFace.PLAIN_BOLD); tx += wordsW }
+            glyph(note, tx, baseline - 0.2, null, size = 0.85)
+            tx += note.width * 0.85
+            repeat(tempo.beat.dots) { glyph(Glyph.MET_AUGMENTATION_DOT, tx + 0.2, baseline - 0.2, null, size = 0.85); tx += 0.6 }
+            text(" = ${tempo.bpm}", tx, baseline, size, TextFace.PLAIN)
+        }
+
+        /** (left, right, top) of a drawable's ink. */
+        private fun inkSpan(d: Drawable): Triple<Double, Double, Double>? = when (d) {
+            is GlyphItem -> d.bounds.let { Triple(it.left, it.right, it.top) }
+            is LineItem -> Triple(minOf(d.x1, d.x2), maxOf(d.x1, d.x2), minOf(d.y1, d.y2))
+            is TextItem -> null
+        }
+
         fun build(staffLines: List<LineItem>, spans: List<MeasureSpan>, width: Double): SystemLayout {
+            tempos.forEach { (t, x) -> placeTempo(t, x) }
             var top = 0.0
             var bottom = 4.0
             items.forEach { d ->

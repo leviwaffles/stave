@@ -7,6 +7,7 @@ plugins {
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
     alias(libs.plugins.room)
+    alias(libs.plugins.roborazzi)
 }
 
 android {
@@ -114,6 +115,8 @@ dependencies {
     implementation(libs.reorderable)
 
     implementation(libs.androidx.work.runtime)
+    // The notation editor's engine (pure Kotlin modules).
+    implementation(project(":notation:engrave"))
     implementation(libs.androidx.glance.appwidget)
     // Installs the baseline profile (src/main/baseline-prof.txt) on devices without Play Store compilation.
     implementation(libs.androidx.profileinstaller)
@@ -137,5 +140,14 @@ dependencies {
     testImplementation(libs.androidx.room.testing)
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.compose.ui.test.junit4)
+    // Golden screenshots (engraving, Input Deck): ./gradlew recordRoborazziDebug / verifyRoborazziDebug
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    testImplementation(libs.roborazzi.junit)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
+}
+
+// Golden images live with the tests so they're reviewed and committed like code.
+roborazzi {
+    outputDir.set(file("src/test/goldens"))
 }

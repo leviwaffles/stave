@@ -65,7 +65,12 @@ class ShareViewModel @Inject constructor(private val sharing: ScoreSharing) : Vi
  * file with everything. [onMessage] reports a failure.
  */
 @Composable
-fun ShareScoresSheet(scoreIds: List<Long>, onDismiss: () -> Unit, onMessage: (String) -> Unit) {
+fun ShareScoresSheet(
+    scoreIds: List<Long>,
+    onDismiss: () -> Unit,
+    onMessage: (String) -> Unit,
+    formats: List<ShareFormat> = ShareFormat.entries,
+) {
     val vm: ShareViewModel = hiltViewModel()
     val progress by vm.progress.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -86,7 +91,7 @@ fun ShareScoresSheet(scoreIds: List<Long>, onDismiss: () -> Unit, onMessage: (St
                 LinearProgressIndicator(color = StaveTheme.colors.accent, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp))
                 Spacer(Modifier.height(24.dp))
             } else {
-                ShareFormat.entries.forEach { f ->
+                formats.forEach { f ->
                     val icon = when (f) {
                         ShareFormat.PDF -> Icons.Outlined.PictureAsPdf
                         ShareFormat.ANNOTATED_PDF -> Icons.Outlined.Draw

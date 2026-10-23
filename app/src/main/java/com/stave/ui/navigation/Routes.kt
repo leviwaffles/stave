@@ -14,6 +14,8 @@ import kotlinx.serialization.Serializable
 @Serializable data object SettingsRoute
 @Serializable data object ToolsRoute
 @Serializable data object StorageRoute
+/** A composed score, opened in Read mode. */
+@Serializable data class NotationRoute(val scoreId: Long)
 
 /** The importer for one batch (a WorkManager job id). */
 @Serializable data class ImportRoute(val batchId: String)

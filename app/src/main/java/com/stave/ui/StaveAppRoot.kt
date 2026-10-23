@@ -90,6 +90,7 @@ import com.stave.ui.navigation.SetlistsRoute
 import com.stave.ui.navigation.SettingsRoute
 import com.stave.ui.navigation.ToolsRoute
 import com.stave.ui.navigation.StorageRoute
+import com.stave.ui.navigation.NotationRoute
 import com.stave.ui.settings.StorageScreen
 import com.stave.ui.tools.ToolsScreen
 import com.stave.ui.reader.ReaderScreen
@@ -174,6 +175,12 @@ fun StaveAppRoot(nav: NavHostController = rememberNavController()) {
         nav.navigate(target) { if (current != null) popUpTo(current) { inclusive = true } }
     }
 
+    /** Scores open in the reader, composed scores in the notation viewer. */
+    fun openScore(score: com.stave.domain.model.Score, key: String) {
+        if (score.sourceType == com.stave.domain.model.SourceType.COMPOSED) nav.navigate(NotationRoute(score.id))
+        else nav.navigate(ReaderRoute(score.id, key))
+    }
+
     fun selectTab(tab: Tab) {
         if (tab == currentTab) {
             // Re-tapping Collections inside a folder goes back to the top level.
@@ -204,10 +211,11 @@ fun StaveAppRoot(nav: NavHostController = rememberNavController()) {
                             LibraryScreen(
                                 viewModel = hiltViewModel(),
                                 bottomInset = bottomInset,
-                                onOpenScore = { score, key -> nav.navigate(ReaderRoute(score.id, key)) },
+                                onOpenScore = { score, key -> openScore(score, key) },
                                 onSelectingChange = { selecting = it },
                                 onStartImport = ::startImport,
                                 onEditPages = { nav.navigate(PageEditorRoute(it)) },
+                                onOpenComposed = { nav.navigate(NotationRoute(it)) },
                                 onCaptureScreen = {
                                     if (Settings.canDrawOverlays(context)) context.startActivity(CaptureStartActivity.intent(context))
                                     else nav.navigate(CaptureSetupRoute)
@@ -280,7 +288,7 @@ fun StaveAppRoot(nav: NavHostController = rememberNavController()) {
                                     }
                                 },
                                 onBack = { if (route.parentId != CollectionsRoute.ROOT) nav.popBackStack() },
-                                onOpenScore = { score, key -> nav.navigate(ReaderRoute(score.id, key)) },
+                                onOpenScore = { score, key -> openScore(score, key) },
                             )
                         }
                     }
@@ -305,6 +313,13 @@ fun StaveAppRoot(nav: NavHostController = rememberNavController()) {
                     composable<CaptureSetupRoute> {
                         CaptureSetupScreen(onBack = { nav.popBackStack() })
                     }
+                    composable<NotationRoute> {
+                        val id = it.toRoute<NotationRoute>().scoreId
+                        com.stave.ui.notation.NotationScreen(
+                            viewModel = hiltViewModel<com.stave.ui.notation.NotationViewModel, com.stave.ui.notation.NotationViewModel.Factory>(key = "notation-$id") { f -> f.create(id) },
+                            onBack = { nav.popBackStack() },
+                        )
+                    }
                     composable<StorageRoute> {
                         StorageScreen(hiltViewModel(), onBack = { nav.popBackStack() }, onOpenScore = { nav.navigate(ReaderRoute(it, "")) })
                     }
@@ -327,6 +342,8 @@ fun StaveAppRoot(nav: NavHostController = rememberNavController()) {
                                 onBack = { nav.popBackStack() },
                                 onEditPages = { nav.navigate(PageEditorRoute(it)) },
                                 onOpenSetlistEntry = ::openSetlistEntry,
+                                // A composed score opened by id (widget, shortcut, setlist) goes to the notation viewer instead.
+                                onComposed = { id -> nav.navigate(NotationRoute(id)) { popUpTo<ReaderRoute> { inclusive = true } } },
                             )
                         }
                     }
