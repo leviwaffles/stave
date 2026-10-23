@@ -1,0 +1,75 @@
+# SMuFL glyphs Stave draws. One name per line (names from glyphnames.json).
+# The build generates their codepoints and Bravura metrics from this list.
+
+# Clefs
+gClef
+gClef8vb
+gClef8va
+fClef
+fClef8vb
+cClef
+unpitchedPercussionClef1
+6stringTabClef
+
+# Time signatures
+timeSig0
+timeSig1
+timeSig2
+timeSig3
+timeSig4
+timeSig5
+timeSig6
+timeSig7
+timeSig8
+timeSig9
+timeSigCommon
+timeSigCutCommon
+timeSigPlus
+
+# Noteheads
+noteheadDoubleWhole
+noteheadWhole
+noteheadHalf
+noteheadBlack
+
+# Flags
+flag8thUp
+flag8thDown
+flag16thUp
+flag16thDown
+flag32ndUp
+flag32ndDown
+flag64thUp
+flag64thDown
+flag128thUp
+flag128thDown
+
+# Rests
+restDoubleWhole
+restWhole
+restHalf
+restQuarter
+rest8th
+rest16th
+rest32nd
+rest64th
+rest128th
+
+# Accidentals
+accidentalDoubleFlat
+accidentalFlat
+accidentalNatural
+accidentalSharp
+accidentalDoubleSharp
+
+# Dots and tempo
+augmentationDot
+metNoteWhole
+metNoteHalfUp
+metNoteQuarterUp
+metNote8thUp
+metNote16thUp
+metNote32ndUp
+metNote64thUp
+metNote128thUp
+metAugmentationDot

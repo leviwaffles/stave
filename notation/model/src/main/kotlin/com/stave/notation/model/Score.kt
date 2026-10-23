@@ -1,0 +1,270 @@
+package com.stave.notation.model
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/** A stable identity for anything that can be selected or pointed at (notes, events, measures, spanners). */
+@JvmInline
+@Serializable
+value class ElementId(val value: Long) {
+    /** A further id derived from this one, for elements a command creates (deterministic on replay). */
+    fun derive(n: Int): ElementId = ElementId(value * 1_000_003L + n * 7_919L + 1)
+    override fun toString() = value.toString(36)
+}
+
+/** Makes ids. The app uses random ones; tests use a counter so files are reproducible. */
+fun interface IdSource {
+    fun next(): ElementId
+
+    companion object {
+        val Random = IdSource { ElementId(kotlin.random.Random.nextLong() and Long.MAX_VALUE) }
+        fun counter(start: Long = 1) = object : IdSource {
+            private var n = start
+            override fun next() = ElementId(n++)
+        }
+    }
+}
+
+@Serializable
+enum class StemDirection { AUTO, UP, DOWN }
+
+/** One notehead in a chord. Ties and slurs refer to notes by [id]. */
+@Serializable
+data class Note(
+    val id: ElementId,
+    val pitch: Pitch,
+    /** Show the accidental even when the key or bar makes it unnecessary (courtesy accidental). */
+    val courtesy: Boolean = false,
+)
+
+/** Something that takes time in a voice: a chord (one or more notes) or a rest. */
+@Serializable
+sealed interface Event {
+    val id: ElementId
+    val duration: Duration
+}
+
+@Serializable
+@SerialName("chord")
+data class Chord(
+    override val id: ElementId,
+    override val duration: Duration,
+    val notes: List<Note>,
+    val stem: StemDirection = StemDirection.AUTO,
+) : Event {
+    init { require(notes.isNotEmpty()) { "A chord needs at least one note" } }
+    /** Notes from lowest to highest. */
+    val sorted: List<Note> get() = notes.sortedBy { it.pitch.diatonic * 16 + it.pitch.alter }
+}
+
+@Serializable
+@SerialName("rest")
+data class Rest(
+    override val id: ElementId,
+    override val duration: Duration,
+    /** Invisible rests hold space in a voice without being drawn. */
+    val visible: Boolean = true,
+) : Event
+
+/** One of up to four voices in a staff's measure: events back to back from the start of the bar. */
+@Serializable
+data class Voice(val events: List<Event> = emptyList()) {
+    val length: Fraction get() = events.map { it.duration.length }.sum()
+
+    /** Each event with its start position in the bar. */
+    fun timed(): List<Pair<Fraction, Event>> {
+        var pos = Fraction.ZERO
+        return events.map { e -> (pos to e).also { pos += e.duration.length } }
+    }
+}
+
+/** A staff's content for one measure. Voice 1 is index 0; empty voices beyond 1 are simply absent. */
+@Serializable
+data class MeasureContent(val voices: List<Voice> = listOf(Voice())) {
+    init { require(voices.size in 1..MAX_VOICES) }
+    fun voice(i: Int): Voice = voices.getOrElse(i) { Voice() }
+
+    fun withVoice(i: Int, v: Voice): MeasureContent {
+        val list = voices.toMutableList()
+        while (list.size <= i) list += Voice()
+        list[i] = v
+        return MeasureContent(list)
+    }
+
+    companion object { const val MAX_VOICES = 4 }
+}
+
+@Serializable
+data class ClefChange(val measure: Int, val position: Fraction, val clef: Clef)
+
+@Serializable
+data class Staff(
+    val id: ElementId,
+    val clef: Clef,
+    val measures: List<MeasureContent>,
+    val clefChanges: List<ClefChange> = emptyList(),
+    val lines: Int = 5,
+) {
+    /** The clef in force at the start of [measure]. */
+    fun clefAt(measure: Int): Clef = clefChanges.filter { it.measure <= measure && (it.measure < measure || it.position.isZero) }
+        .maxByOrNull { it.measure }?.clef ?: clef
+}
+
+/** An instrument in the score with its staves (two for piano). Pitches are stored at concert pitch. */
+@Serializable
+data class Part(
+    val id: ElementId,
+    val name: String,
+    val abbreviation: String = "",
+    val staves: List<Staff>,
+    /** Written minus concert: a B♭ clarinet is a major second up (1, 2). */
+    val transposition: Interval = Interval.UNISON,
+    /** General MIDI program, 0 = piano. */
+    val program: Int = 0,
+)
+
+@Serializable
+enum class Barline { NORMAL, DOUBLE, FINAL, REPEAT_START, REPEAT_END, REPEAT_BOTH, DASHED, NONE }
+
+/**
+ * What a measure means for every staff at once: meter, key and tempo changes (null = unchanged),
+ * an actual length for pickup and irregular bars, and the barline at its end.
+ */
+@Serializable
+data class MeasureInfo(
+    val id: ElementId,
+    val time: TimeSignature? = null,
+    val key: KeySignature? = null,
+    val tempo: Tempo? = null,
+    /** Set for a pickup (anacrusis) or other bar shorter than its meter. */
+    val actualLength: Fraction? = null,
+    val endBarline: Barline = Barline.NORMAL,
+)
+
+@Serializable
+data class ScoreInfo(
+    val title: String = "",
+    val subtitle: String = "",
+    val composer: String = "",
+    val arranger: String = "",
+    val lyricist: String = "",
+    val copyright: String = "",
+)
+
+/** Lines and curves anchored to notes or events by id, so they survive edits around them. */
+@Serializable
+sealed interface Spanner { val id: ElementId }
+
+/** A tie from one note to the same pitch in the next chord. */
+@Serializable
+@SerialName("tie")
+data class Tie(override val id: ElementId, val from: ElementId, val to: ElementId) : Spanner
+
+/**
+ * The whole score. [measures] is the shared timeline (meter, key, tempo) that every staff of
+ * every part follows bar by bar.
+ */
+@Serializable
+data class Score(
+    val info: ScoreInfo = ScoreInfo(),
+    val measures: List<MeasureInfo>,
+    val parts: List<Part>,
+    val spanners: List<Spanner> = emptyList(),
+) {
+    init {
+        require(measures.isNotEmpty()) { "A score has at least one measure" }
+        require(measures.first().time != null && measures.first().key != null) { "The first measure sets the meter and key" }
+        parts.forEach { p -> p.staves.forEach { s -> require(s.measures.size == measures.size) { "Staff ${s.id} has ${s.measures.size} measures, expected ${measures.size}" } } }
+    }
+
+    val measureCount get() = measures.size
+
+    fun timeAt(measure: Int): TimeSignature = measures.subList(0, measure + 1).last { it.time != null }.time!!
+    fun keyAt(measure: Int): KeySignature = measures.subList(0, measure + 1).last { it.key != null }.key!!
+    fun tempoAt(measure: Int): Tempo? = measures.subList(0, measure + 1).lastOrNull { it.tempo != null }?.tempo
+
+    /** How long bar [measure] actually is (a pickup is shorter than its meter). */
+    fun lengthOf(measure: Int): Fraction = measures[measure].actualLength ?: timeAt(measure).measureLength
+
+    /** Every staff in score order, with its part. */
+    val allStaves: List<Pair<Part, Staff>> get() = parts.flatMap { p -> p.staves.map { p to it } }
+
+    fun staff(id: ElementId): Staff? = parts.firstNotNullOfOrNull { p -> p.staves.firstOrNull { it.id == id } }
+
+    /** Replaces the staff with [id]. */
+    fun withStaff(id: ElementId, transform: (Staff) -> Staff): Score = copy(
+        parts = parts.map { p -> if (p.staves.none { it.id == id }) p else p.copy(staves = p.staves.map { if (it.id == id) transform(it) else it }) },
+    )
+
+    /** Finds an event anywhere: (staff, measure, voice, index). */
+    fun locate(eventId: ElementId): EventLocation? {
+        allStaves.forEach { (_, staff) ->
+            staff.measures.forEachIndexed { m, content ->
+                content.voices.forEachIndexed { v, voice ->
+                    val i = voice.events.indexOfFirst { it.id == eventId }
+                    if (i >= 0) return EventLocation(staff.id, m, v, i)
+                }
+            }
+        }
+        return null
+    }
+
+    /** Finds the chord holding note [noteId]. */
+    fun locateNote(noteId: ElementId): EventLocation? {
+        allStaves.forEach { (_, staff) ->
+            staff.measures.forEachIndexed { m, content ->
+                content.voices.forEachIndexed { v, voice ->
+                    val i = voice.events.indexOfFirst { e -> e is Chord && e.notes.any { it.id == noteId } }
+                    if (i >= 0) return EventLocation(staff.id, m, v, i)
+                }
+            }
+        }
+        return null
+    }
+}
+
+data class EventLocation(val staff: ElementId, val measure: Int, val voice: Int, val index: Int)
+
+/** The file-level wrapper: schema version plus the score. */
+@Serializable
+data class NotationDocument(
+    val schemaVersion: Int = CURRENT_SCHEMA,
+    val score: Score,
+) {
+    companion object { const val CURRENT_SCHEMA = 1 }
+}
+
+/** Building new scores. */
+object Scores {
+    /** A single-staff score of [measures] empty bars (each a whole-bar rest). */
+    fun singleStaff(
+        ids: IdSource,
+        info: ScoreInfo,
+        clef: Clef = Clef.TREBLE,
+        key: KeySignature = KeySignature.C_MAJOR,
+        time: TimeSignature = TimeSignature.FOUR_FOUR,
+        tempo: Tempo? = Tempo(100),
+        measures: Int = 16,
+        instrument: String = "Piano",
+        program: Int = 0,
+        pickup: Fraction? = null,
+    ): Score {
+        require(measures in 1..2000)
+        val infos = List(measures) { i ->
+            MeasureInfo(
+                id = ids.next(),
+                time = if (i == 0) time else null,
+                key = if (i == 0) key else null,
+                tempo = if (i == 0) tempo else null,
+                actualLength = if (i == 0) pickup else null,
+                endBarline = if (i == measures - 1) Barline.FINAL else Barline.NORMAL,
+            )
+        }
+        val contents = infos.mapIndexed { i, _ ->
+            val length = if (i == 0 && pickup != null) pickup else time.measureLength
+            MeasureContent(listOf(Voice(DurationMath.restsFor(Fraction.ZERO, length, time).map { Rest(ids.next(), it) })))
+        }
+        val staff = Staff(ids.next(), clef, contents)
+        return Score(info, infos, listOf(Part(ids.next(), instrument, instrument.take(3) + ".", listOf(staff), program = program)))
+    }
+}
