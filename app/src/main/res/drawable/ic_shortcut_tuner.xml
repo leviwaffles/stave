@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher shortcut icon: a tuning needle on the default accent. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#FF051436" android:pathData="M24,0 A24,24 0 1,1 23.99,0 Z" />
+    <group android:translateX="12" android:translateY="12">
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:pathData="M3,17 A9,9 0 0,1 21,17" />
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:pathData="M12,17 L15.5,8.5" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M12,15.5 A1.5,1.5 0 1,1 11.99,15.5 Z" />
+    </group>
+</vector>

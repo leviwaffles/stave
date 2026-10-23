@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher shortcut icon: a metronome on the default accent. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#FF051436" android:pathData="M24,0 A24,24 0 1,1 23.99,0 Z" />
+    <group android:translateX="12" android:translateY="12">
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineJoin="round" android:pathData="M9,3 L15,3 L19,21 L5,21 Z" />
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:pathData="M12,17 L17,6" />
+    </group>
+</vector>

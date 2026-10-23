@@ -1,0 +1,20 @@
+# Baseline profile: code Android compiles ahead of time at install, so Stave starts and
+# scrolls smoothly from the first launch instead of warming up over several days.
+# Compose, Room and the other libraries ship their own profiles; these rules cover Stave's.
+
+# Start-up: app, activity, theme, navigation root, the library (first screen).
+HSPLcom/stave/StaveApp;->**(**)**
+HSPLcom/stave/MainActivity;->**(**)**
+HSPLcom/stave/AppViewModel;->**(**)**
+HSPLcom/stave/ui/**;->**(**)**
+HSPLcom/stave/di/**;->**(**)**
+
+# Data the first screen and the reader read straight away.
+HSPLcom/stave/data/db/**;->**(**)**
+HSPLcom/stave/data/repository/**;->**(**)**
+HSPLcom/stave/data/settings/**;->**(**)**
+HSPLcom/stave/data/render/**;->**(**)**
+HSPLcom/stave/domain/**;->**(**)**
+
+# Classes to load early.
+Lcom/stave/**;

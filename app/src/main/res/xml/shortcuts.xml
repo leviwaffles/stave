@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the Stave icon. Recent scores are added alongside these as you open them. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="capture"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_capture"
+        android:shortcutShortLabel="@string/shortcut_capture"
+        android:shortcutLongLabel="@string/shortcut_capture_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.stave"
+            android:targetClass="com.stave.capture.CaptureStartActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="tuner"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_tuner"
+        android:shortcutShortLabel="@string/shortcut_tuner">
+        <intent
+            android:action="com.stave.action.OPEN"
+            android:data="stave://tool/TUNER"
+            android:targetPackage="com.stave"
+            android:targetClass="com.stave.MainActivity">
+            <extra android:name="tool" android:value="TUNER" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="metronome"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_metronome"
+        android:shortcutShortLabel="@string/shortcut_metronome">
+        <intent
+            android:action="com.stave.action.OPEN"
+            android:data="stave://tool/METRONOME"
+            android:targetPackage="com.stave"
+            android:targetClass="com.stave.MainActivity">
+            <extra android:name="tool" android:value="METRONOME" />
+        </intent>
+    </shortcut>
+</shortcuts>
