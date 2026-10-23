@@ -255,6 +255,10 @@ pause for review. **No control appears before it works end to end.**
   direct staff tap with loupe, drag-to-repitch.
 - **Accept**: goldens prove the 26% budget and no wrap/scroll at 360, 411, 600, 840 dp widths and
   short screens; TalkBack names/state for every button; entry latency measured < 50 ms on the S20.
+- **Done 2026-10-23.** Deck goldens at 360/411/600/840 dp, a short screen and landscape assert the
+  budget, row count and cell sizes; the accessibility checker passes on the editor; entry measured
+  5–28 ms (median ~7) from tap to new layout on the S20 in an optimised build. How each control
+  behaves in Note input and Select mode is specified by `EditorSessionTest`.
 
 ### Phase 3 — Notation breadth (R4–R6)
 - Articulations/ornaments, dynamics + hairpins (+ extended picker), voices 1–4, clef/key/time
