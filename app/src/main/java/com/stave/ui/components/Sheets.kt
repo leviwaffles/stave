@@ -1,5 +1,10 @@
 package com.stave.ui.components
 
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
@@ -83,8 +88,21 @@ fun StaveSheet(onDismiss: () -> Unit, skipPartiallyExpanded: Boolean = true, con
             )
         },
     ) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp), content = content)
+        Column(Modifier.nestedScroll(KeepOverscrollInSheet).navigationBarsPadding().padding(bottom = 12.dp), content = content)
     }
+}
+
+/**
+ * Scrolling past the end of a sheet's content would otherwise be handed to the sheet itself,
+ * which tries to grow and visibly twitches. Upward leftovers (finger moving up at the bottom of
+ * the list) stop here; downward ones still reach the sheet, so pulling down at the top closes it.
+ */
+private object KeepOverscrollInSheet : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+        if (available.y < 0) available.copy(x = 0f) else Offset.Zero
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+        if (available.y < 0) available.copy(x = 0f) else Velocity.Zero
 }
 
 @Composable
