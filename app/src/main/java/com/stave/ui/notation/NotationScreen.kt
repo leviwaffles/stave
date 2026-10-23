@@ -8,6 +8,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,7 +32,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FitScreen
+import androidx.compose.material.icons.outlined.Flip
+import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.TouchApp
@@ -99,7 +115,9 @@ internal fun NotationContent(ui: NotationUi, viewModel: NotationViewModel?, mess
     val paper = if (dark) Color(0xFFEDEBE3) else StavePalette.Cream
     val ready = ui as? NotationUi.Ready
     val editing = ready?.editing == true
-    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding()) {
+    var picker by rememberSaveable { mutableStateOf<Picker?>(null) }
+    LaunchedEffect(editing) { if (!editing) picker = null }
+    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding().imePadding()) {
         val metrics = DeckMetrics.of(maxWidth.value, maxHeight.value)
         Column(Modifier.fillMaxSize()) {
             TopBar(ready, viewModel, onBack)
@@ -114,13 +132,16 @@ internal fun NotationContent(ui: NotationUi, viewModel: NotationViewModel?, mess
                             is NotationUi.Ready -> EditableScore(s, viewModel, paper)
                         }
                     }
+                    if (ready != null && viewModel != null && editing && ready.editor.mode == InputMode.SELECT) {
+                        SelectionTools(ready.editor, viewModel, { picker = Picker.TRANSPOSE }, Modifier.align(Alignment.TopCenter))
+                    }
                     MessageBubble(message, Modifier.align(Alignment.BottomCenter).padding(12.dp))
                 }
             }
             if (metrics.shape == DeckShape.LANDSCAPE && ready != null && viewModel != null) {
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     AnimatedVisibility(editing, enter = fadeIn(StaveMotion.calm()), exit = fadeOut(StaveMotion.snappy())) {
-                        DeckRail(ready.editor, viewModel, metrics, Modifier.fillMaxHeight().testTag("deck-rail"))
+                        DeckRail(ready.editor, viewModel, metrics, { picker = it }, Modifier.fillMaxHeight().testTag("deck-rail"))
                     }
                     Column(Modifier.weight(1f)) {
                         score(Modifier.weight(1f).fillMaxWidth())
@@ -128,12 +149,15 @@ internal fun NotationContent(ui: NotationUi, viewModel: NotationViewModel?, mess
                             DeckStrip(ready.editor, viewModel, metrics, Modifier.height(metrics.stripHeight).testTag("deck-strip"))
                         }
                     }
+                    AnimatedVisibility(editing, enter = fadeIn(StaveMotion.calm()), exit = fadeOut(StaveMotion.snappy())) {
+                        DeckRightRail(ready.editor, ready.score, viewModel, metrics, picker, { picker = it }, Modifier.fillMaxHeight().testTag("deck-rail-right"))
+                    }
                 }
             } else {
                 score(Modifier.weight(1f).fillMaxWidth())
                 if (ready != null && viewModel != null) {
                     AnimatedVisibility(editing, enter = expandVertically(StaveMotion.size) + fadeIn(), exit = shrinkVertically(StaveMotion.size) + fadeOut()) {
-                        InputDeck(ready.editor, viewModel, metrics, Modifier.height(metrics.height).testTag("deck"))
+                        InputDeck(ready.editor, ready.score, viewModel, metrics, picker, { picker = it }, Modifier.height(metrics.height).testTag("deck"))
                     }
                 }
             }
@@ -155,7 +179,9 @@ private fun EditableScore(s: NotationUi.Ready, vm: NotationViewModel?, paper: Co
             onPlacing = { pos, step -> vm.placing(pos, step) },
             onSelect = { id, step -> vm.selectNear(id, step) },
             onExtend = { id -> haptics.tap(); vm.extendSelection(id) },
-            onSelectMeasure = { m -> haptics.longPress(); vm.selectMeasure(m) },
+            onSelectMeasure = { m -> haptics.tap(); vm.selectMeasure(m) },
+            onSelectStaff = { haptics.longPress(); vm.selectStaff() },
+            voiceColor = VoiceColors[e.voice],
             onClear = { vm.clearSelection() },
             onDragStart = { id -> vm.beginDrag(id).also { if (it) haptics.longPress() } },
             onDrag = { steps -> haptics.tap(); vm.dragTo(steps) },
@@ -248,5 +274,45 @@ private fun MessageBubble(message: String?, modifier: Modifier) {
                 .padding(horizontal = 14.dp, vertical = 10.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite },
         )
+    }
+}
+
+/**
+ * Select mode's editing tools, floating at the top of the score: clipboard, delete, transpose,
+ * voices and layout. With nothing selected: select everything, or transpose the whole score.
+ */
+@Composable
+private fun SelectionTools(e: com.stave.ui.notation.editor.EditorState, vm: NotationViewModel, openTranspose: () -> Unit, modifier: Modifier) {
+    val haptics = rememberHaptics()
+    val has = e.selection != null
+    data class Tool(val icon: ImageVector, val label: String, val enabled: Boolean, val run: () -> Unit)
+    val tools = if (!has) listOf(
+        Tool(Icons.Outlined.SelectAll, "Select all", true) { vm.selectStaff() },
+        Tool(Icons.Outlined.SwapVert, "Transpose the score", true, openTranspose),
+    ) else listOf(
+        Tool(Icons.Outlined.ContentCut, "Cut", true) { vm.cut() },
+        Tool(Icons.Outlined.ContentCopy, "Copy", true) { vm.copy() },
+        Tool(Icons.Outlined.ContentPaste, "Paste", e.hasClipboard) { vm.paste(false) },
+        Tool(Icons.Outlined.FitScreen, "Paste to fit the selection", e.hasClipboard && e.rangeSelected) { vm.paste(true) },
+        Tool(Icons.Outlined.Repeat, "Repeat the selection", true) { vm.repeatSelection() },
+        Tool(Icons.Outlined.Delete, "Delete, leaving rests", true) { vm.delete() },
+        Tool(Icons.Outlined.SwapVert, "Transpose", true, openTranspose),
+        Tool(Icons.Outlined.SwapHoriz, "Swap voices 1 and 2", true) { vm.swapVoices() },
+        Tool(Icons.Outlined.Flip, "Flip stems, ties and slurs", true) { vm.flip() },
+        Tool(Icons.Outlined.RestartAlt, "Reset to automatic layout", true) { vm.resetLayout() },
+    )
+    Row(
+        modifier
+            .padding(top = 6.dp)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 2.dp),
+    ) {
+        tools.forEach { t ->
+            IconButton(onClick = { haptics.tap(); t.run() }, enabled = t.enabled, modifier = Modifier.size(40.dp)) {
+                Icon(t.icon, contentDescription = t.label, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (t.enabled) 1f else 0.38f))
+            }
+        }
     }
 }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -73,7 +74,19 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.res.ResourcesCompat
 import com.stave.R
 import com.stave.notation.engrave.smufl.Glyph
+import com.stave.notation.model.Clef
 import com.stave.notation.model.DurationType
+import com.stave.notation.model.DynamicType
+import com.stave.notation.model.ElementId
+import com.stave.notation.model.Fraction
+import com.stave.notation.model.Interval
+import com.stave.notation.model.KeySignature
+import com.stave.notation.model.Mark
+import com.stave.notation.model.Score
+import com.stave.notation.model.MeasureInfo
+import com.stave.notation.model.Tempo
+import com.stave.notation.model.TextKind
+import com.stave.notation.model.TimeSignature
 import com.stave.notation.model.GraceType
 import com.stave.notation.model.Pitch
 import com.stave.notation.model.Spelling
@@ -103,13 +116,15 @@ data class DeckMetrics(
     val sidePadding: Dp,
     val verticalPadding: Dp = 4.dp,
 ) {
-    /** Rows shown in this phase. */
-    val rows: Int get() = if (shape == DeckShape.TABLET) 2 else 3
+    /** Rows: R1–R6 on a phone; R1+R3, R2, R4+R5 and R6 on a tablet. */
+    val rows: Int get() = if (shape == DeckShape.TABLET) 4 else 6
     /** Portrait and tablet: the deck's total height. */
     val height: Dp get() = rowHeight * rows + gap * (rows - 1) + verticalPadding * 2
     val stripHeight: Dp get() = 44.dp
     val railCell: Dp get() = 44.dp
     val railWidth: Dp get() = railCell * 3 + gap * 2 + sidePadding * 2
+    /** Landscape: R4–R6 in four columns on the right. */
+    val rightRailWidth: Dp get() = railCell * 4 + gap * 3 + sidePadding * 2
 
     companion object {
         const val BUDGET = 0.26f
@@ -153,6 +168,30 @@ interface DeckActions {
     fun tie()
     fun slur()
     fun toggleGrace(type: GraceType)
+
+    // R4–R6
+    fun mark(mark: Mark)
+    fun tremolo()
+    fun dynamic(level: DynamicType)
+    fun hairpin(crescendo: Boolean)
+    fun voice(voice: Int)
+    fun clef(clef: Clef)
+    fun key(key: KeySignature?)
+    fun time(time: TimeSignature)
+    fun measureLength(length: Fraction?)
+    fun tempo(tempo: Tempo?)
+    fun measureInfo(label: String, change: (MeasureInfo) -> MeasureInfo)
+    fun nextRehearsal(): String
+    fun text(kind: TextKind, text: String)
+    fun textTarget(): ElementId?
+    fun lyric(event: ElementId, verse: Int, text: String, hyphen: Boolean, extender: Boolean)
+    fun chordSymbol(event: ElementId, text: String)
+    fun nextEvent(event: ElementId, chordsOnly: Boolean): ElementId?
+    fun previousEvent(event: ElementId, chordsOnly: Boolean): ElementId?
+    fun focus(event: ElementId)
+    fun insertBar()
+    fun deleteBar()
+    fun transpose(interval: Interval, diatonic: Boolean, changeKeys: Boolean)
 }
 
 // ==================================================================== keys
@@ -163,6 +202,12 @@ private sealed interface Face {
     data class Key(val pitch: Pitch) : Face
     data class Icon(val icon: ImageVector) : Face
     data class Drawing(val draw: DrawScope.(Color, Float) -> Unit) : Face
+    /** The four-voice selector (two cells wide). */
+    data class Voices(val current: Int, val pick: (Int) -> Unit) : Face
+    /** Text in a box (rehearsal mark). */
+    data class Boxed(val text: String) : Face
+    /** A time signature: one number over another. */
+    data class Stack(val top: Glyph, val bottom: Glyph) : Face
 }
 
 private enum class Tone { PLAIN, WHITE_KEY, BLACK_KEY }
@@ -184,6 +229,8 @@ private class DeckKey(
     val muted: Boolean = false,
     /** The key pressed last. */
     val marked: Boolean = false,
+    /** How many cells wide. */
+    val span: Int = 1,
 )
 
 private val durationKeys = listOf(
@@ -280,63 +327,173 @@ private fun row3(e: EditorState, a: DeckActions): List<DeckKey> {
     )
 }
 
+// ==================================================================== rows 4–6
+
+/** The glyph for a dynamic level (the same Bravura signs the score uses). */
+internal fun dynamicGlyph(t: DynamicType): Glyph = when (t) {
+    DynamicType.PPPP -> Glyph.DYNAMIC_PPPP
+    DynamicType.PPP -> Glyph.DYNAMIC_PPP
+    DynamicType.PP -> Glyph.DYNAMIC_PP
+    DynamicType.P -> Glyph.DYNAMIC_PIANO
+    DynamicType.MP -> Glyph.DYNAMIC_MP
+    DynamicType.MF -> Glyph.DYNAMIC_MF
+    DynamicType.F -> Glyph.DYNAMIC_FORTE
+    DynamicType.FF -> Glyph.DYNAMIC_FF
+    DynamicType.FFF -> Glyph.DYNAMIC_FFF
+    DynamicType.FFFF -> Glyph.DYNAMIC_FFFF
+    DynamicType.FP -> Glyph.DYNAMIC_FORTE_PIANO
+    DynamicType.SF -> Glyph.DYNAMIC_SFORZANDO1
+    DynamicType.SFZ -> Glyph.DYNAMIC_SFORZATO
+    DynamicType.SFFZ -> Glyph.DYNAMIC_SFORZATO_FF
+    DynamicType.SFP -> Glyph.DYNAMIC_SFORZANDO_PIANO
+    DynamicType.SFZP -> Glyph.DYNAMIC_SFORZATO_PIANO
+    DynamicType.RF -> Glyph.DYNAMIC_RINFORZANDO1
+    DynamicType.RFZ -> Glyph.DYNAMIC_RINFORZANDO2
+    DynamicType.FZ -> Glyph.DYNAMIC_FORZANDO
+    DynamicType.N -> Glyph.DYNAMIC_NIENTE
+}
+
+/** Row 4: articulations and ornaments, each toggling on the target notes. */
+private fun row4(e: EditorState, a: DeckActions): List<DeckKey> {
+    val has = e.targetEvent != null
+    fun mark(m: Mark, glyph: Glyph, em: Float, name: String = m.spoken.replaceFirstChar { it.uppercase() }) =
+        DeckKey(name, Face.Glyphs(listOf(glyph), em), { a.mark(m) }, Kind.SWITCH, on = m in e.targetMarks, enabled = has)
+    val lower = Mark.MORDENT_LOWER in e.targetMarks
+    val mordentOn = lower || Mark.MORDENT in e.targetMarks
+    return listOf(
+        mark(Mark.STACCATO, Glyph.ARTIC_STACCATO_ABOVE, 2.4f),
+        mark(Mark.STACCATISSIMO, Glyph.ARTIC_STACCATISSIMO_ABOVE, 1.8f),
+        mark(Mark.TENUTO, Glyph.ARTIC_TENUTO_ABOVE, 1.8f),
+        mark(Mark.ACCENT, Glyph.ARTIC_ACCENT_ABOVE, 1.5f),
+        mark(Mark.MARCATO, Glyph.ARTIC_MARCATO_ABOVE, 1.5f),
+        mark(Mark.FERMATA, Glyph.FERMATA_ABOVE, 1.1f),
+        mark(Mark.TRILL, Glyph.ORNAMENT_TRILL, 1.1f),
+        DeckKey(
+            "Mordent", Face.Glyphs(listOf(if (lower) Glyph.ORNAMENT_MORDENT else Glyph.ORNAMENT_SHORT_TRILL), 1.1f), { a.mark(Mark.MORDENT) }, Kind.SWITCH,
+            on = mordentOn, enabled = has,
+            state = when { lower -> "lower; tap to remove"; mordentOn -> "upper; tap for lower"; else -> null },
+        ),
+        mark(Mark.TURN, Glyph.ORNAMENT_TURN, 1.1f),
+        DeckKey(
+            "Tremolo", Face.Glyphs(listOf(when (e.targetTremolo) { 2 -> Glyph.TREMOLO2; 3 -> Glyph.TREMOLO3; else -> Glyph.TREMOLO1 }), 1.2f), { a.tremolo() }, Kind.SWITCH,
+            on = e.targetTremolo > 0, enabled = has,
+            state = if (e.targetTremolo > 0) "${e.targetTremolo} strokes; tap for ${if (e.targetTremolo == 3) "none" else "${e.targetTremolo + 1}"}" else null,
+        ),
+        DeckKey("Arpeggio", Face.Drawing(::drawArpeggio), { a.mark(Mark.ARPEGGIO) }, Kind.SWITCH, on = Mark.ARPEGGIO in e.targetMarks, enabled = has),
+        mark(Mark.BREATH, Glyph.BREATH_MARK_COMMA, 1.8f),
+    )
+}
+
+/** Row 5: the common dynamics (long-press for all of them), hairpins and the voice selector. */
+private fun row5(e: EditorState, a: DeckActions, open: (Picker) -> Unit): List<DeckKey> {
+    val has = e.targetEvent != null
+    return DynamicType.common.map { d ->
+        DeckKey(
+            d.spoken.replaceFirstChar { it.uppercase() }, Face.Glyphs(listOf(dynamicGlyph(d)), 1.0f), { a.dynamic(d) }, Kind.SWITCH,
+            on = e.targetDynamic == d, enabled = has,
+            longLabel = "More dynamics", onLongClick = { open(Picker.DYNAMICS) },
+        )
+    } + listOf(
+        DeckKey("Crescendo", Face.Drawing { ink, s -> drawHairpin(this, ink, s, true) }, { a.hairpin(true) }, enabled = has),
+        DeckKey("Diminuendo", Face.Drawing { ink, s -> drawHairpin(this, ink, s, false) }, { a.hairpin(false) }, enabled = has),
+        DeckKey(
+            "Voice", Face.Voices(e.voice) { a.voice(it) }, {},
+            state = if (e.mode == InputMode.SELECT) "moves the selection" else "voice ${e.voice + 1}",
+            span = 2,
+        ),
+    )
+}
+
+/** Row 6: structure. Most open a picker in the deck's place. */
+private fun row6(e: EditorState, a: DeckActions, open: (Picker) -> Unit): List<DeckKey> = listOf(
+    DeckKey("Clef", Face.Glyphs(listOf(Glyph.G_CLEF), 0.55f), { open(Picker.CLEF) }),
+    DeckKey("Key signature", Face.Glyphs(listOf(Glyph.ACCIDENTAL_SHARP, Glyph.ACCIDENTAL_FLAT), 0.8f), { open(Picker.KEY) }),
+    DeckKey("Time signature", Face.Stack(Glyph.TIME_SIG4, Glyph.TIME_SIG4), { open(Picker.TIME) }),
+    DeckKey("Barline", Face.Drawing(::drawBarlineFace), { open(Picker.BARLINE) }),
+    DeckKey("Repeats and jumps", Face.Drawing(::drawRepeatFace), { open(Picker.REPEAT) }),
+    DeckKey("Tempo", Face.Glyphs(listOf(Glyph.MET_NOTE_QUARTER_UP), 0.75f), { open(Picker.TEMPO) }),
+    DeckKey("Text", Face.Words("text", "T"), { open(Picker.TEXT) }),
+    DeckKey("Lyrics", Face.Words("lyric", "la"), { open(Picker.LYRICS) }),
+    DeckKey("Chord symbol", Face.Words("chord", "C7"), { open(Picker.CHORD) }),
+    DeckKey("Rehearsal mark", Face.Boxed("A"), { open(Picker.REHEARSAL) }),
+    DeckKey("Insert bar", Face.Words("bar", "+"), { a.insertBar() }),
+    DeckKey("Delete bar", Face.Words("bar", "−"), { a.deleteBar() }),
+)
+
 // ==================================================================== the deck
 
 /**
  * The Input Deck: always-visible rows of equal-width buttons under the score. Rows are laid out
- * by measuring cells exactly, so they never wrap or scroll. The tuplet picker opens in the deck's
- * own space, at the same height.
+ * by measuring cells exactly, so they never wrap or scroll. Pickers open in the deck's own
+ * space, at the same height, while the score updates above them.
  */
 @Composable
-fun InputDeck(editor: EditorState, actions: DeckActions, metrics: DeckMetrics, modifier: Modifier = Modifier) {
-    var picking by rememberSaveable { mutableStateOf(false) }
-    val r1 = row1(editor, actions) { picking = true }
+fun InputDeck(
+    editor: EditorState,
+    score: Score,
+    actions: DeckActions,
+    metrics: DeckMetrics,
+    picker: Picker?,
+    onPicker: (Picker?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val r1 = row1(editor, actions) { onPicker(Picker.TUPLET) }
     val r2 = row2(editor, actions)
     val r3 = row3(editor, actions)
+    val r4 = row4(editor, actions)
+    val r5 = row5(editor, actions, onPicker)
+    val r6 = row6(editor, actions, onPicker)
     val bg = MaterialTheme.colorScheme.background
-    AnimatedContent(picking, transitionSpec = { fadeIn(StaveMotion.snappy()) togetherWith fadeOut(StaveMotion.snappy()) }, label = "deck") { showPicker ->
-        if (showPicker) {
-            TupletPicker(editor, Modifier.fillMaxWidth().height(metrics.height).background(bg)) { spec ->
-                if (spec != null) actions.setTuplet(spec.copy(unit = editor.duration)) else actions.setTuplet(null)
-                picking = false
-            }
+    AnimatedContent(picker, transitionSpec = { fadeIn(StaveMotion.snappy()) togetherWith fadeOut(StaveMotion.snappy()) }, label = "deck") { open ->
+        if (open != null) {
+            PickerPanel(open, editor, score, actions, { onPicker(null) }, modifier.fillMaxWidth().height(metrics.height).background(bg))
             return@AnimatedContent
         }
-        when (metrics.shape) {
-            DeckShape.PORTRAIT -> Column(
-                modifier.fillMaxWidth().background(bg).padding(horizontal = metrics.sidePadding, vertical = metrics.verticalPadding),
-                verticalArrangement = Arrangement.spacedBy(metrics.gap),
-            ) {
-                CellRow(r1, metrics)
-                CellRow(r2, metrics)
-                CellRow(r3, metrics)
+        Column(
+            modifier.fillMaxWidth().background(bg).padding(horizontal = metrics.sidePadding, vertical = metrics.verticalPadding),
+            verticalArrangement = Arrangement.spacedBy(metrics.gap),
+        ) {
+            when (metrics.shape) {
+                DeckShape.TABLET -> {
+                    CellRow(r1 + r3, metrics)
+                    CellRow(r2, metrics)
+                    CellRow(r4 + r5, metrics)
+                    CellRow(r6, metrics)
+                }
+                else -> listOf(r1, r2, r3, r4, r5, r6).forEach { CellRow(it, metrics) }
             }
-            DeckShape.TABLET -> Column(
-                modifier.fillMaxWidth().background(bg).padding(horizontal = metrics.sidePadding, vertical = metrics.verticalPadding),
-                verticalArrangement = Arrangement.spacedBy(metrics.gap),
-            ) {
-                CellRow(r1 + r3, metrics)
-                CellRow(r2, metrics)
-            }
-            DeckShape.LANDSCAPE -> Unit // the screen places the rail and strip itself
         }
     }
 }
 
-/** Landscape: values and note tools in a three-column rail beside the score. */
+/** Landscape: values and note tools in a three-column rail on the left. */
 @Composable
-fun DeckRail(editor: EditorState, actions: DeckActions, metrics: DeckMetrics, modifier: Modifier = Modifier) {
-    var picking by rememberSaveable { mutableStateOf(false) }
-    val keys = row1(editor, actions) { picking = true } + row3(editor, actions)
+fun DeckRail(editor: EditorState, actions: DeckActions, metrics: DeckMetrics, onPicker: (Picker?) -> Unit, modifier: Modifier = Modifier) {
+    val keys = row1(editor, actions) { onPicker(Picker.TUPLET) } + row3(editor, actions)
     Box(modifier.width(metrics.railWidth).background(MaterialTheme.colorScheme.background).padding(metrics.sidePadding)) {
-        if (picking) {
-            TupletPicker(editor, Modifier.fillMaxSize()) { spec ->
-                actions.setTuplet(spec?.copy(unit = editor.duration))
-                picking = false
-            }
-        } else {
-            CellGrid(keys, columns = 3, gap = metrics.gap)
-        }
+        CellGrid(keys, columns = 3, gap = metrics.gap)
+    }
+}
+
+/** Landscape: articulations, dynamics and structure in four columns on the right; pickers open here. */
+@Composable
+fun DeckRightRail(
+    editor: EditorState,
+    score: Score,
+    actions: DeckActions,
+    metrics: DeckMetrics,
+    picker: Picker?,
+    onPicker: (Picker?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val keys = row4(editor, actions) + row5(editor, actions, onPicker) + row6(editor, actions, onPicker)
+    val bg = MaterialTheme.colorScheme.background
+    if (picker != null) {
+        PickerPanel(picker, editor, score, actions, { onPicker(null) }, modifier.width(320.dp).background(bg))
+        return
+    }
+    Box(modifier.width(metrics.rightRailWidth).background(bg).padding(metrics.sidePadding)) {
+        CellGrid(keys, columns = 4, gap = metrics.gap)
     }
 }
 
@@ -348,7 +505,10 @@ fun DeckStrip(editor: EditorState, actions: DeckActions, metrics: DeckMetrics, m
     }
 }
 
-/** Cells in one row, each exactly 1/n of the width (leftover pixels go one each to the first cells). */
+/**
+ * Cells in one row: each one-cell key exactly 1/n of the width (two-cell keys twice that plus a
+ * gap); leftover pixels go one each to the first cells, so the row always fills exactly.
+ */
 @Composable
 private fun CellRow(keys: List<DeckKey>, metrics: DeckMetrics) {
     Layout(
@@ -356,12 +516,17 @@ private fun CellRow(keys: List<DeckKey>, metrics: DeckMetrics) {
         modifier = Modifier.fillMaxWidth().height(metrics.rowHeight),
     ) { measurables, c ->
         val gap = metrics.gap.roundToPx()
-        val n = measurables.size
-        val usable = c.maxWidth - gap * (n - 1)
-        val base = usable / n
-        val extra = usable - base * n
+        val units = keys.sumOf { it.span }
+        val usable = c.maxWidth - gap * (units - 1)
+        val base = usable / units
+        var extra = usable - base * units
         val h = c.maxHeight
-        val placeables = measurables.mapIndexed { i, m -> m.measure(Constraints.fixed(base + if (i < extra) 1 else 0, h)) }
+        val placeables = measurables.mapIndexed { i, m ->
+            val span = keys[i].span
+            var w = base * span + gap * (span - 1)
+            repeat(span) { if (extra > 0) { w++; extra-- } }
+            m.measure(Constraints.fixed(w, h))
+        }
         layout(c.maxWidth, h) {
             var x = 0
             placeables.forEach { p -> p.place(x, 0); x += p.width + gap }
@@ -369,17 +534,26 @@ private fun CellRow(keys: List<DeckKey>, metrics: DeckMetrics) {
     }
 }
 
-/** Cells in a grid of [columns], rows sharing the height equally. */
+/** Cells in a grid of [columns], rows sharing the height equally (a two-cell key takes two slots). */
 @Composable
 private fun CellGrid(keys: List<DeckKey>, columns: Int, gap: Dp) {
     Layout(content = { keys.forEach { DeckCell(it) } }, modifier = Modifier.fillMaxSize()) { measurables, c ->
         val g = gap.roundToPx()
-        val rows = (measurables.size + columns - 1) / columns
+        val slots = keys.sumOf { it.span }
+        val rows = (slots + columns - 1) / columns
         val w = (c.maxWidth - g * (columns - 1)) / columns
         val h = (c.maxHeight - g * (rows - 1)) / rows
-        val placeables = measurables.map { it.measure(Constraints.fixed(w, h)) }
+        // Place in reading order; a two-cell key that would hang off a row's end starts the next row.
+        var slot = 0
+        val positions = keys.map { k ->
+            if (k.span > 1 && slot % columns + k.span > columns) slot += columns - slot % columns
+            val at = slot
+            slot += k.span
+            at
+        }
+        val placeables = measurables.mapIndexed { i, m -> m.measure(Constraints.fixed(w * keys[i].span + g * (keys[i].span - 1), h)) }
         layout(c.maxWidth, c.maxHeight) {
-            placeables.forEachIndexed { i, p -> p.place((i % columns) * (w + g), (i / columns) * (h + g)) }
+            placeables.forEachIndexed { i, p -> p.place((positions[i] % columns) * (w + g), (positions[i] / columns) * (h + g)) }
         }
     }
 }
@@ -387,6 +561,7 @@ private fun CellGrid(keys: List<DeckKey>, columns: Int, gap: Dp) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DeckCell(key: DeckKey) {
+    (key.face as? Face.Voices)?.let { VoiceSelector(it, key.state); return }
     val colors = StaveTheme.colors
     val scheme = MaterialTheme.colorScheme
     val haptics = rememberHaptics()
@@ -431,12 +606,22 @@ private fun DeckCell(key: DeckKey) {
         when (val f = key.face) {
             is Face.Glyphs -> GlyphFace(f.glyphs, f.em, ink)
             is Face.Words -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(f.top, color = ink, fontSize = 10.sp, lineHeight = 11.sp)
-                Text(f.main, color = ink, fontSize = 15.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold)
+                // One line each, small enough that five letters fit a 28 dp cell.
+                Text(f.top, color = ink, fontSize = 8.5.sp, lineHeight = 10.sp, maxLines = 1, softWrap = false)
+                Text(f.main, color = ink, fontSize = 15.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
             is Face.Key -> KeyFace(f.pitch, ink)
             is Face.Icon -> Icon(f.icon, contentDescription = null, tint = ink)
             is Face.Drawing -> Canvas(Modifier.fillMaxSize()) { f.draw(this, ink, minOf(size.width, size.height)) }
+            is Face.Boxed -> Text(
+                f.text, color = ink, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.border(1.5.dp, ink, RoundedCornerShape(2.dp)).padding(horizontal = 5.dp),
+            )
+            is Face.Stack -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.width(16.dp).height(14.dp)) { GlyphFace(listOf(f.top), 2.2f, ink) }
+                Box(Modifier.width(16.dp).height(14.dp)) { GlyphFace(listOf(f.bottom), 2.2f, ink) }
+            }
+            is Face.Voices -> Unit
         }
     }
 }
@@ -457,6 +642,9 @@ private object BravuraCache {
 }
 
 /** Draws Bravura glyphs side by side, centred on their ink, [em] times a size that fits the cell. */
+@Composable
+internal fun GlyphFaceInternal(glyphs: List<Glyph>, em: Float, ink: Color) = GlyphFace(glyphs, em, ink)
+
 @Composable
 private fun GlyphFace(glyphs: List<Glyph>, em: Float, ink: Color) {
     val context = LocalContext.current
@@ -531,7 +719,7 @@ private fun drawSlur(scope: DrawScope, ink: Color, d: Float) = with(scope) {
  * the deck's place at the deck's height; the next note entered starts the group.
  */
 @Composable
-private fun TupletPicker(editor: EditorState, modifier: Modifier, onDone: (TupletSpec?) -> Unit) {
+internal fun TupletPicker(editor: EditorState, modifier: Modifier, onDone: (TupletSpec?) -> Unit) {
     var actual by rememberSaveable { mutableIntStateOf(editor.tuplet?.actual ?: 5) }
     var normal by rememberSaveable { mutableIntStateOf(editor.tuplet?.normal ?: Tuplet.defaultNormal(actual)) }
     val unit = editor.duration.spoken.removeSuffix(" note")
@@ -561,4 +749,76 @@ private fun Stepper(label: String, value: Int, range: IntRange, onChange: (Int) 
         Text("$value", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { contentDescription = "$label: $value" })
         TextButton(onClick = { onChange(value + 1) }, enabled = value < range.last, modifier = Modifier.semantics { contentDescription = "More: $label" }) { Text("+") }
     }
+}
+
+/** The standard voice colours (as in MuseScore and Dorico): blue, green, orange, purple. */
+val VoiceColors = listOf(Color(0xFF1259D0), Color(0xFF009234), Color(0xFFC04400), Color(0xFF70167A))
+
+/** Four segments, one per voice, in the voice colours; the current voice is filled. */
+@Composable
+private fun VoiceSelector(face: Face.Voices, state: String?) {
+    val haptics = rememberHaptics()
+    val shape = RoundedCornerShape(6.dp)
+    Row(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant, shape).padding(3.dp)) {
+        (0 until 4).forEach { v ->
+            val on = face.current == v
+            val color = VoiceColors[v]
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(horizontal = 1.dp)
+                    .background(if (on) color else Color.Transparent, RoundedCornerShape(4.dp))
+                    .border(1.5.dp, color, RoundedCornerShape(4.dp))
+                    .focusProperties { canFocus = false }
+                    .combinedClickable(onClick = { haptics.tap(); face.pick(v) })
+                    .clearAndSetSemantics {
+                        contentDescription = "Voice ${v + 1}"
+                        role = Role.RadioButton
+                        selected = on
+                        state?.let { stateDescription = it }
+                        onClick(label = null) { face.pick(v); true }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("${v + 1}", color = if (on) Color.White else color, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+private fun drawArpeggio(scope: DrawScope, ink: Color, d: Float) = with(scope) {
+    val s = d * 0.09f
+    val cx = size.width / 2
+    var y = size.height / 2 + s * 4
+    val top = size.height / 2 - s * 4
+    var right = false
+    val p = Path().apply { moveTo(cx, y) }
+    while (y > top) { y -= s * 1.5f; right = !right; p.lineTo(if (right) cx + s * 1.2f else cx, y) }
+    drawPath(p, ink, style = Stroke(width = s * 0.6f, cap = StrokeCap.Round))
+}
+
+private fun drawHairpin(scope: DrawScope, ink: Color, d: Float, crescendo: Boolean) = with(scope) {
+    val w = size.width * 0.32f
+    val h = d * 0.16f
+    val cx = size.width / 2; val cy = size.height / 2
+    val (narrow, wide) = if (crescendo) (cx - w) to (cx + w) else (cx + w) to (cx - w)
+    drawLine(ink, Offset(narrow, cy), Offset(wide, cy - h), strokeWidth = d * 0.045f, cap = StrokeCap.Round)
+    drawLine(ink, Offset(narrow, cy), Offset(wide, cy + h), strokeWidth = d * 0.045f, cap = StrokeCap.Round)
+}
+
+private fun drawBarlineFace(scope: DrawScope, ink: Color, d: Float) = with(scope) {
+    val h = d * 0.27f
+    val cx = size.width / 2; val cy = size.height / 2
+    drawLine(ink, Offset(cx - d * 0.08f, cy - h), Offset(cx - d * 0.08f, cy + h), strokeWidth = d * 0.04f)
+    drawLine(ink, Offset(cx + d * 0.08f, cy - h), Offset(cx + d * 0.08f, cy + h), strokeWidth = d * 0.11f)
+}
+
+private fun drawRepeatFace(scope: DrawScope, ink: Color, d: Float) = with(scope) {
+    val h = d * 0.27f
+    val cx = size.width / 2; val cy = size.height / 2
+    drawLine(ink, Offset(cx - d * 0.16f, cy - h), Offset(cx - d * 0.16f, cy + h), strokeWidth = d * 0.11f)
+    drawLine(ink, Offset(cx - d * 0.02f, cy - h), Offset(cx - d * 0.02f, cy + h), strokeWidth = d * 0.04f)
+    drawCircle(ink, d * 0.045f, Offset(cx + d * 0.12f, cy - h * 0.35f))
+    drawCircle(ink, d * 0.045f, Offset(cx + d * 0.12f, cy + h * 0.35f))
 }

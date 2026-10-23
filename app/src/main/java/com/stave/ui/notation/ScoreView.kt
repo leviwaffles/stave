@@ -79,6 +79,9 @@ class ScoreEditing(
     val onSelect: (ElementId, Int) -> Unit,
     val onExtend: (ElementId) -> Unit,
     val onSelectMeasure: (Int) -> Unit,
+    val onSelectStaff: () -> Unit,
+    /** The colour of the voice being written (the cursor takes it). */
+    val voiceColor: Color? = null,
     val onClear: () -> Unit,
     val onDragStart: (ElementId) -> Boolean,
     val onDrag: (Int) -> Unit,
@@ -220,11 +223,17 @@ fun ScoreView(
                                 val hit = ScoreGeometry.hitAt(layout, sx, sy)
                                 val measure = layout.measures.indexOfFirst { sx >= it.left && sx < it.right }
                                 if (now - lastTap[0] < 320 && measure >= 0) {
-                                    e.onSelectMeasure(measure)
+                                    // A double tap selects the whole staff.
+                                    e.onSelectStaff()
                                     lastTap[0] = 0
                                 } else {
                                     lastTap[0] = now
-                                    if (hit != null) e.onSelect(hit.id, ScoreGeometry.stepAt(sy)) else e.onClear()
+                                    when {
+                                        hit != null -> e.onSelect(hit.id, ScoreGeometry.stepAt(sy))
+                                        // An empty part of a bar selects the bar.
+                                        measure >= 0 && sy > -3 && sy < 7 -> e.onSelectMeasure(measure)
+                                        else -> e.onClear()
+                                    }
                                 }
                             }
                             kind == "vertical" -> {
@@ -276,12 +285,12 @@ fun ScoreView(
                 // The cursor: a soft band where the next note goes.
                 val cx = originX + ((cursorX + 0.6) * space).toFloat()
                 drawRoundRect(
-                    accent.copy(alpha = 0.22f),
+                    (editing.voiceColor ?: accent).copy(alpha = 0.22f),
                     topLeft = Offset(cx - space * 1.0f, originY - space * 1.6f),
                     size = Size(space * 2.0f, space * 7.2f),
                     cornerRadius = CornerRadius(space * 0.5f),
                 )
-                drawRect(accent, Offset(cx - space * 0.08f, originY - space * 1.6f), Size(space * 0.16f, space * 0.7f))
+                drawRect(editing.voiceColor ?: accent, Offset(cx - space * 0.08f, originY - space * 1.6f), Size(space * 0.16f, space * 0.7f))
             }
             drawIntoCanvas { c ->
                 painter.paint(c.nativeCanvas, layout, originX, originY, space, ink.toArgb(), highlighted, accent.toArgb(), visibleLeft = 0f, visibleRight = size.width)

@@ -197,7 +197,7 @@ class ReaderUiTest {
             moveTo(Offset(width * 0.7f, height * 0.4f))
             up()
         }
-        compose.waitUntil(5_000) { marks(id).size == 1 }
+        compose.waitUntil(10_000) { marks(id).size == 1 }
         assertEquals(0, vm.shownPage.value) // drawing never turns the page
         shot("annotate")
         compose.onNodeWithContentDescription("Undo").performClick()

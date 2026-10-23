@@ -130,35 +130,28 @@ data class DeleteMeasures(val from: Int, val count: Int) : Command {
 }
 
 /**
- * Sets the meter from bar [measure] on. Bars that hold only rests are refilled to the new
- * length; bars with notes keep them (re-barring notes arrives with the editing tools).
+ * Sets the meter from bar [measure] on. The music keeps its place in time and is re-cut into the
+ * new bars: notes that now cross a bar line become tied notes, and gaps fill with rests.
  */
 @Serializable
 @SerialName("time")
 data class SetTimeSignature(val measure: Int, val time: TimeSignature, val seed: ElementId) : Command {
     override val label get() = "Change time signature"
     override fun apply(score: Score): Score {
-        val until = (measure + 1 until score.measureCount).firstOrNull { score.measures[it].time != null } ?: score.measureCount
-        var n = 0
-        val infos = score.measures.mapIndexed { i, m -> if (i == measure) m.copy(time = time) else m }
-        val updated = score.copy(measures = infos)
-        return updated.copy(parts = updated.parts.map { p ->
-            p.copy(staves = p.staves.map { s ->
-                s.copy(measures = s.measures.mapIndexed { i, content ->
-                    if (i !in measure until until || content.voices.any { v -> v.events.any { it is Chord } }) content
-                    else MeasureContent(listOf(Voice(DurationMath.restsFor(Fraction.ZERO, updated.lengthOf(i), time).map { Rest(seed.derive(n++), it) })))
-                })
-            })
-        })
+        val after = score.copy(measures = score.measures.mapIndexed { i, m -> if (i == measure) m.copy(time = time, actualLength = m.actualLength?.takeIf { it < time.measureLength }) else m })
+        return Rebar.apply(score, after, measure, seed)
     }
 }
 
 /** Sets the key from bar [measure] on (sounding pitches don't change; spelling follows later edits). */
 @Serializable
 @SerialName("key")
-data class SetKeySignature(val measure: Int, val key: KeySignature) : Command {
+data class SetKeySignature(val measure: Int, val key: KeySignature?) : Command {
     override val label get() = "Change key"
-    override fun apply(score: Score) = score.copy(measures = score.measures.mapIndexed { i, m -> if (i == measure) m.copy(key = key) else m })
+    override fun apply(score: Score): Score {
+        require(key != null || measure > 0) { "The first bar always has a key" }
+        return score.copy(measures = score.measures.mapIndexed { i, m -> if (i == measure) m.copy(key = key) else m })
+    }
 }
 
 @Serializable

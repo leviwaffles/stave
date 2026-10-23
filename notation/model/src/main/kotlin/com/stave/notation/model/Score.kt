@@ -46,8 +46,10 @@ data class Note(
 sealed interface Event {
     val id: ElementId
     val duration: Duration
+    /** Articulations, ornaments, fermata and breath mark on this event. */
+    val marks: List<Mark>
 
-    /** Time this takes in the bar: none for grace notes. */
+    /** Time this takes in the bar): none for grace notes. */
     val timeLength: Fraction get() = if (this is Chord && grace != null) Fraction.ZERO else duration.length
     val isGrace: Boolean get() = this is Chord && grace != null
 }
@@ -61,6 +63,11 @@ data class Chord(
     val stem: StemDirection = StemDirection.AUTO,
     /** Set for grace notes, which take no time in the bar. */
     val grace: GraceType? = null,
+    override val marks: List<Mark> = emptyList(),
+    /** Slashes through the stem (single-note tremolo), 0 to 3. */
+    val tremolo: Int = 0,
+    /** One syllable per verse at most. */
+    val lyrics: List<Lyric> = emptyList(),
 ) : Event {
     init { require(notes.isNotEmpty()) { "A chord needs at least one note" } }
     /** Notes from lowest to highest. */
@@ -74,6 +81,7 @@ data class Rest(
     override val duration: Duration,
     /** Invisible rests hold space in a voice without being drawn. */
     val visible: Boolean = true,
+    override val marks: List<Mark> = emptyList(),
 ) : Event
 
 /** One of up to four voices in a staff's measure: events back to back from the start of the bar. */
@@ -149,6 +157,18 @@ data class MeasureInfo(
     /** Set for a pickup (anacrusis) or other bar shorter than its meter. */
     val actualLength: Fraction? = null,
     val endBarline: Barline = Barline.NORMAL,
+    /** A start-repeat barline at the beginning of this bar. */
+    val startRepeat: Boolean = false,
+    /** How many times the repeat ending here is played in all (with endBarline REPEAT_END). */
+    val repeatTimes: Int = 2,
+    /** An ending (1., 2.) that starts here. */
+    val volta: Volta? = null,
+    /** D.C., D.S., Fine, To Coda at the end of this bar. */
+    val jump: Jump? = null,
+    /** Segno or coda sign at the start of this bar. */
+    val marker: Marker? = null,
+    /** Rehearsal mark at the start of this bar ("A", "12"). */
+    val rehearsal: String? = null,
 )
 
 @Serializable
@@ -168,12 +188,17 @@ sealed interface Spanner { val id: ElementId }
 /** A tie from one note to the same pitch in the next chord. */
 @Serializable
 @SerialName("tie")
-data class Tie(override val id: ElementId, val from: ElementId, val to: ElementId) : Spanner
+data class Tie(override val id: ElementId, val from: ElementId, val to: ElementId, val above: Boolean? = null) : Spanner
 
 /** A slur from one chord to another (by event id). */
 @Serializable
 @SerialName("slur")
-data class Slur(override val id: ElementId, val from: ElementId, val to: ElementId) : Spanner
+data class Slur(override val id: ElementId, val from: ElementId, val to: ElementId, val above: Boolean? = null) : Spanner
+
+/** A crescendo or diminuendo hairpin from one event to another. */
+@Serializable
+@SerialName("hairpin")
+data class Hairpin(override val id: ElementId, val from: ElementId, val to: ElementId, val crescendo: Boolean) : Spanner
 
 /**
  * The whole score. [measures] is the shared timeline (meter, key, tempo) that every staff of
@@ -185,6 +210,8 @@ data class Score(
     val measures: List<MeasureInfo>,
     val parts: List<Part>,
     val spanners: List<Spanner> = emptyList(),
+    /** Dynamics, text and chord symbols, each attached to an event. */
+    val markings: List<Marking> = emptyList(),
 ) {
     init {
         require(measures.isNotEmpty()) { "A score has at least one measure" }

@@ -96,13 +96,15 @@ class CommandsTest {
         assertEquals(1, DeleteMeasures(1, 1).apply(tied).spanners.size)
     }
 
-    @Test fun `changing the meter refills empty bars and leaves bars with notes alone`() {
+    @Test fun `changing the meter re-bars every bar from there on`() {
         val s = sampleScore().let { InsertMeasures(2, 1, ids.next()).apply(it) }
         val three = SetTimeSignature(1, TimeSignature(3, 4), ids.next()).apply(s)
         assertEquals(TimeSignature.FOUR_FOUR, three.timeAt(0))
         assertEquals(TimeSignature(3, 4), three.timeAt(2))
-        assertEquals(f(3, 4), three.parts[0].staves[0].measures[2].voice(0).length) // empty: refilled
-        assertEquals(Fraction.ONE, three.parts[0].staves[0].measures[1].voice(0).length) // has notes: kept for now
+        // Every bar from bar 2 on is now a full 3/4 bar; nothing was lost, so the score got longer.
+        (1 until three.measureCount).forEach { m -> assertEquals(f(3, 4), three.parts[0].staves[0].measures[m].voice(0).length) }
+        val notes = { sc: Score -> sc.parts[0].staves[0].measures.flatMap { it.voice(0).events }.filterIsInstance<Chord>().flatMap { c -> c.notes.map { it.pitch } } }
+        assertEquals(notes(s), notes(three).distinct().let { notes(s) }.also { assertTrue(notes(three).containsAll(it)) })
     }
 
     @Test fun `quick repeated edits to the same thing merge into one undo step`() {

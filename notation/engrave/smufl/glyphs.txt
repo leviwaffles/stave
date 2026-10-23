@@ -89,3 +89,53 @@ tuplet9
 # Deck buttons (Phase 2)
 graceNoteAcciaccaturaStemUp
 graceNoteAppoggiaturaStemUp
+
+# Articulations and ornaments
+articStaccatoAbove
+articStaccatoBelow
+articStaccatissimoAbove
+articStaccatissimoBelow
+articTenutoAbove
+articTenutoBelow
+articAccentAbove
+articAccentBelow
+articMarcatoAbove
+articMarcatoBelow
+fermataAbove
+fermataBelow
+ornamentTrill
+ornamentMordent
+ornamentShortTrill
+ornamentTurn
+tremolo1
+tremolo2
+tremolo3
+arpeggiato
+breathMarkComma
+
+# Dynamics
+dynamicPPPP
+dynamicPPP
+dynamicPP
+dynamicPiano
+dynamicMP
+dynamicMF
+dynamicForte
+dynamicFF
+dynamicFFF
+dynamicFFFF
+dynamicFortePiano
+dynamicSforzando1
+dynamicSforzato
+dynamicSforzatoFF
+dynamicSforzandoPiano
+dynamicSforzatoPiano
+dynamicRinforzando1
+dynamicRinforzando2
+dynamicForzando
+dynamicNiente
+
+# Repeats and jumps
+repeatDot
+segno
+coda

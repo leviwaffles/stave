@@ -125,6 +125,7 @@ internal class VoiceEditor(var score: Score, private val staffId: ElementId, pri
         firstId: ElementId? = null,
         firstNoteIds: List<ElementId>? = null,
         exact: Duration? = null,
+        template: Event? = null,
     ): List<Placed> {
         val starts = Timeline.starts(score)
         val out = ArrayList<Placed>()
@@ -139,15 +140,23 @@ internal class VoiceEditor(var score: Score, private val staffId: ElementId, pri
             for (d in durations) {
                 val first = out.isEmpty()
                 val id = if (first && firstId != null) firstId else ids.next()
-                val event: Event = if (pitches == null) Rest(id, d) else {
+                val event: Event = if (pitches == null) Rest(id, d, marks = if (first) template?.marks.orEmpty() else emptyList()) else {
                     val notes = pitches.mapIndexed { i, p -> Note(if (first && firstNoteIds != null) firstNoteIds[i] else ids.next(), p) }
                     prevNotes?.zip(notes)?.forEach { (a, b) -> newTies += Tie(ids.next(), a.id, b.id) }
                     prevNotes = notes
-                    Chord(id, d, notes)
+                    val t = template as? Chord
+                    if (t == null) Chord(id, d, notes)
+                    else Chord(id, d, notes, stem = t.stem, marks = if (first) t.marks.filter { it !in END_MARKS } else emptyList(), tremolo = t.tremolo, lyrics = if (first) t.lyrics else emptyList())
                 }
                 out += Placed(pos, event)
                 pos += d.length
             }
+        }
+        // A fermata or breath mark belongs at the end of a note that was split into tied pieces.
+        val endMarks = (template as? Chord)?.marks?.filter { it in END_MARKS }.orEmpty()
+        if (endMarks.isNotEmpty() && out.isNotEmpty()) {
+            val last = out.last().event as Chord
+            out[out.size - 1] = out.last().copy(event = last.copy(marks = last.marks + endMarks))
         }
         return out
     }
@@ -170,7 +179,7 @@ internal class VoiceEditor(var score: Score, private val staffId: ElementId, pri
                 // Keep the part before the new music, written as tied values. (A cut rest just
                 // becomes silence: commit() regroups it by the beat.)
                 val e = p.event
-                val head = material(p.start, a - p.start, (e as? Chord)?.notes?.map { it.pitch }, if (inside != null) inside.tuplet else null, e.id, (e as? Chord)?.notes?.map { it.id })
+                val head = material(p.start, a - p.start, (e as? Chord)?.notes?.map { it.pitch }, if (inside != null) inside.tuplet else null, e.id, (e as? Chord)?.notes?.map { it.id }, template = e)
                 kept += head.mapIndexed { i, h -> if (i == 0) h.copy(before = p.before) else h }
             }
         }
@@ -193,7 +202,7 @@ internal class VoiceEditor(var score: Score, private val staffId: ElementId, pri
                 else -> {
                     val e = p.event
                     val pitches = (e as? Chord)?.notes?.map { it.pitch }
-                    val head = material(p.start, a - p.start, pitches, null, e.id, (e as? Chord)?.notes?.map { it.id })
+                    val head = material(p.start, a - p.start, pitches, null, e.id, (e as? Chord)?.notes?.map { it.id }, template = e)
                     val tail = material(a + len, p.end - a, pitches, null)
                     if (e is Chord) tieChains((head.last().event as Chord), tail.first().event as Chord)
                     out += head.mapIndexed { i, h -> if (i == 0) h.copy(before = p.before) else h } + tail
@@ -246,7 +255,7 @@ internal class VoiceEditor(var score: Score, private val staffId: ElementId, pri
                 p.event is Rest -> Unit // silence: refilled below
                 else -> {
                     val c = p.event as Chord
-                    val pieces = material(p.start, p.end - p.start, c.notes.map { it.pitch }, null, c.id, c.notes.map { it.id })
+                    val pieces = material(p.start, p.end - p.start, c.notes.map { it.pitch }, null, c.id, c.notes.map { it.id }, template = c)
                     split += pieces.mapIndexed { i, x -> if (i == 0) x.copy(before = p.before) else x }
                     // A tie that left the original chord now leaves its last piece.
                     retargetTies(c, pieces.last().event as Chord)
@@ -300,19 +309,26 @@ internal class VoiceEditor(var score: Score, private val staffId: ElementId, pri
     }
 }
 
+/** Marks that go on the last of a chain of tied notes. */
+internal val END_MARKS = setOf(Mark.FERMATA, Mark.BREATH)
+
 /** Keeps spanners pointing at things that still exist. */
 object Cleanup {
     fun spanners(score: Score): Score {
         val notes = HashSet<ElementId>()
         val chords = HashSet<ElementId>() // slurs join notes, so a slur ending on a rest goes
         score.allStaves.forEach { (_, s) -> s.measures.forEach { m -> m.voices.forEach { v -> v.events.forEach { e -> if (e is Chord) { chords += e.id; e.notes.forEach { notes += it.id } } } } } }
+        val events = HashSet<ElementId>()
+        score.allStaves.forEach { (_, s) -> s.measures.forEach { m -> m.voices.forEach { v -> v.events.forEach { e -> events += e.id } } } }
         val kept = score.spanners.filter { s ->
             when (s) {
                 is Tie -> s.from in notes && s.to in notes && s.from != s.to
                 is Slur -> s.from in chords && s.to in chords && s.from != s.to
+                is Hairpin -> s.from in events && s.to in events
             }
         }.distinctBy { if (it is Tie) "t" + it.from else it.id.toString() }
-        return if (kept.size == score.spanners.size) score else score.copy(spanners = kept)
+        val marks = score.markings.filter { it.event in events }
+        return if (kept.size == score.spanners.size && marks.size == score.markings.size) score else score.copy(spanners = kept, markings = marks)
     }
 }
 
@@ -374,6 +390,8 @@ data class EnterEvent(
         val inside = ed.entryGroup(at, duration)
         val eventId = keepEvent ?: seed
         val noteIds = keepNotes ?: pitches?.indices?.map { seed.derive(1000 + it) }
+        // Changing a selected note's value keeps its articulations, lyrics and the like.
+        val template = keepEvent?.let { findEvent(score, it) }
 
         if (inside == null && newTuplet != null) {
             // Make room for the whole group first: [actual] tuplet rests, then enter into its first slot.
@@ -391,7 +409,7 @@ data class EnterEvent(
             val group = ed.groupAt(at) ?: error("Tuplet wasn't created")
             val d = duration.copy(tuplet = group.tuplet)
             val len = minOf(d.length, group.end - at)
-            val fresh = ed.material(at, len, pitches, group.tuplet, eventId, noteIds, exact = d)
+            val fresh = ed.material(at, len, pitches, group.tuplet, eventId, noteIds, exact = d, template = template)
             ed.overwrite(at, at + len, fresh, group)
             return finish(ed, Timeline.measureAt(intermediate, at))
         }
@@ -400,13 +418,13 @@ data class EnterEvent(
             // Inside a tuplet: the value takes its ratio, stops at its end, and replaces what's there.
             val d = duration.copy(tuplet = inside.tuplet)
             val len = minOf(d.length, inside.end - at)
-            val fresh = ed.material(at, len, pitches, inside.tuplet, eventId, noteIds, exact = d)
+            val fresh = ed.material(at, len, pitches, inside.tuplet, eventId, noteIds, exact = d, template = template)
             ed.overwrite(at, at + len, fresh, inside)
             return finish(ed, Timeline.measureAt(score, at))
         }
 
         val len = duration.length
-        val fresh = ed.material(at, len, pitches, null, eventId, noteIds, exact = duration.takeIf { it.tuplet == null })
+        val fresh = ed.material(at, len, pitches, null, eventId, noteIds, exact = duration.takeIf { it.tuplet == null }, template = template)
         when (mode) {
             EntryMode.OVERWRITE -> ed.overwrite(at, at + len, fresh, null)
             EntryMode.INSERT -> ed.insert(at, len, fresh)
@@ -443,7 +461,7 @@ internal fun findEvent(score: Score, id: ElementId): Event? {
 }
 
 /** Notes edited in place: [transform] maps each listed note to its new version. */
-private fun Score.mapNotes(ids: Collection<ElementId>, transform: (Note) -> Note): Score = copy(parts = parts.map { p ->
+internal fun Score.mapNotes(ids: Collection<ElementId>, transform: (Note) -> Note): Score = copy(parts = parts.map { p ->
     p.copy(staves = p.staves.map { s ->
         s.copy(measures = s.measures.map { m ->
             MeasureContent(m.voices.map { v ->
@@ -453,7 +471,7 @@ private fun Score.mapNotes(ids: Collection<ElementId>, transform: (Note) -> Note
     })
 })
 
-private fun Score.mapEvent(id: ElementId, transform: (Event) -> Event): Score {
+internal fun Score.mapEvent(id: ElementId, transform: (Event) -> Event): Score {
     val at = locate(id) ?: throw EntryException("That note no longer exists")
     return withStaff(at.staff) { s ->
         s.copy(measures = s.measures.mapIndexed { i, m ->
@@ -520,7 +538,7 @@ data class Repitch(val note: ElementId, val pitch: Pitch) : Command {
 @kotlinx.serialization.SerialName("toRest")
 data class ToRest(val event: ElementId) : Command {
     override val label get() = "Delete"
-    override fun apply(score: Score) = Cleanup.spanners(score.mapEvent(event) { e -> if (e is Chord) Rest(e.id, e.duration) else e })
+    override fun apply(score: Score) = Cleanup.spanners(score.mapEvent(event) { e -> if (e is Chord) Rest(e.id, e.duration, marks = e.marks.filter { it.onRests }) else e })
 }
 
 /**

@@ -10,8 +10,11 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
@@ -179,6 +182,51 @@ class NotationEditorTest {
         assertEquals(1, vm.names().size)
     }
 
+    @Test fun `pickers open in the deck and change the score as you choose`() {
+        val vm = open()
+        click("Edit")
+        settle(vm) { it.editing }
+        listOf("C", "D", "E").forEach(::click)
+        settle(vm) { vm.names().size == 3 }
+        // Key and clef for bar 1 (the cursor is still in it).
+        click("Key signature")
+        compose.onNodeWithContentDescription("D major, 2 sharps").performClick()
+        settle(vm) { it.score.keyAt(0) == KeySignature(2) }
+        click("Close key signature")
+        click("Clef")
+        click("Bass clef")
+        settle(vm) { it.score.parts[0].staves[0].clef == com.stave.notation.model.Clef.BASS }
+        click("Close clef")
+        // A dynamic and an accent on the last note.
+        click("Mezzo forte")
+        click("Accent")
+        settle(vm) { s -> s.score.markings.any { it is com.stave.notation.model.Dynamic } }
+        assertTrue(com.stave.notation.model.Mark.ACCENT in vm.ready().editor.targetMarks)
+        // Lyrics: a hyphen moves on mid-word, a space between words.
+        val first = vm.ready().score.parts[0].staves[0].measures[0].voice(0).events.filterIsInstance<Chord>()[0].id
+        vm.select(first, null)
+        compose.waitForIdle()
+        click("Lyrics")
+        compose.onNode(hasSetTextAction()).performTextInput("Hal-")
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).performTextInput("lo ")
+        compose.waitForIdle()
+        settle(vm) { vm.ready().score.parts[0].staves[0].measures[0].voice(0).events.filterIsInstance<Chord>().count { it.lyrics.isNotEmpty() } == 2 }
+        val words = vm.ready().score.parts[0].staves[0].measures[0].voice(0).events.filterIsInstance<Chord>().mapNotNull { it.lyrics.firstOrNull() }
+        assertEquals(listOf("Hal" to com.stave.notation.model.Syllabic.BEGIN, "lo" to com.stave.notation.model.Syllabic.END), words.map { it.text to it.syllabic })
+        click("Close lyrics")
+        // A chord symbol, checked as it's typed.
+        vm.select(first, null)
+        compose.waitForIdle()
+        click("Chord symbol")
+        compose.onNode(hasSetTextAction()).performTextInput("F#m7b5")
+        compose.onNodeWithText("Done").performClick()
+        settle(vm) { s -> s.score.markings.any { it is com.stave.notation.model.ChordSymbolMark } }
+        val problems = A11y.problems(compose, compose.density.density)
+        assertTrue(problems.joinToString(), problems.isEmpty())
+        snap("src/test/goldens/notation/editor-pickers.png")
+    }
+
     // ---------------------------------------------------------------- the deck at every size
 
     private fun deckGeometry(name: String, rows: Int, minCellWidth: Dp) {
@@ -188,8 +236,15 @@ class NotationEditorTest {
         val root = compose.onRoot().getBoundsInRoot()
         val deck = compose.onNodeWithTag("deck").getBoundsInRoot()
         val screenH = root.bottom - root.top
-        assertTrue("deck ${deck.height} over 26% of $screenH", deck.height <= screenH * 0.26f)
-        val cells = cellsUnder("deck")
+        // 26% of the screen, unless that would make rows shorter than 32 dp (short screens).
+        val floor = (rows * 32 + (rows - 1) * 2 + 8).dp
+        assertTrue("deck ${deck.height} over 26% of $screenH", deck.height <= maxOf(screenH * 0.26f, floor) + 0.5.dp)
+        // The voice selector's four segments are checked apart from the equal cells.
+        val all = cellsUnder("deck")
+        val voices = compose.onAllNodesList(hasAnyAncestor(hasTestTag("deck")).and(hasContentDescription("Voice ", substring = true)))
+        assertEquals(4, voices.size)
+        val voiceBoxes = voices.map { it.getBoundsInRoot() }.toSet()
+        val cells = all.filterNot { it in voiceBoxes }
         val byRow = cells.groupBy { it.top.value.toInt() }
         assertEquals("rows (no wrapping)", rows, byRow.size)
         byRow.values.forEach { row ->
@@ -209,18 +264,18 @@ class NotationEditorTest {
             .map { it.getBoundsInRoot() }
 
     @Config(qualifiers = "w360dp-h740dp-xxhdpi")
-    @Test fun `deck at 360dp`() = deckGeometry("360", rows = 3, minCellWidth = 28.dp)
+    @Test fun `deck at 360dp`() = deckGeometry("360", rows = 6, minCellWidth = 28.dp)
 
-    @Test fun `deck at 411dp`() = deckGeometry("411", rows = 3, minCellWidth = 32.dp)
+    @Test fun `deck at 411dp`() = deckGeometry("411", rows = 6, minCellWidth = 32.dp)
 
     @Config(qualifiers = "w600dp-h960dp-xhdpi")
-    @Test fun `deck at 600dp`() = deckGeometry("600", rows = 3, minCellWidth = 32.dp)
+    @Test fun `deck at 600dp`() = deckGeometry("600", rows = 6, minCellWidth = 32.dp)
 
     @Config(qualifiers = "w840dp-h1100dp-xhdpi")
-    @Test fun `deck at 840dp merges rows`() = deckGeometry("840", rows = 2, minCellWidth = 32.dp)
+    @Test fun `deck at 840dp merges rows`() = deckGeometry("840", rows = 4, minCellWidth = 32.dp)
 
     @Config(qualifiers = "w411dp-h560dp-xxhdpi")
-    @Test fun `deck on a short screen`() = deckGeometry("short", rows = 3, minCellWidth = 32.dp)
+    @Test fun `deck on a short screen`() = deckGeometry("short", rows = 6, minCellWidth = 32.dp)
 
     @Config(qualifiers = "w891dp-h411dp-land-xxhdpi")
     @Test fun `landscape puts keys along the bottom and tools in a rail`() {
@@ -235,6 +290,8 @@ class NotationEditorTest {
         val rail = cellsUnder("deck-rail")
         assertEquals(23, rail.size)
         rail.forEach { assertTrue("rail cell ${it.height}", it.height >= 28.dp) }
+        // R4–R6 on the right: 12 + 9 + 12 keys and the four voice segments.
+        assertEquals(37, cellsUnder("deck-rail-right").size)
         snap("src/test/goldens/notation/deck-landscape.png")
     }
 

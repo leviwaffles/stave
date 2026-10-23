@@ -268,4 +268,128 @@ class EditorSessionTest {
         s.redo()
         assertEquals(Fraction.ONE, s.state.cursor.at)
     }
+
+    // ---------------------------------------------------------------- Phase 3: R4–R6 and the selection tools
+
+    @Test fun `marks and dynamics go on the note just written, and toggle off again`() {
+        val s = session()
+        s.pitch(C)
+        s.mark(com.stave.notation.model.Mark.STACCATO)
+        assertEquals(setOf(com.stave.notation.model.Mark.STACCATO), s.state.targetMarks)
+        s.mark(com.stave.notation.model.Mark.STACCATO)
+        assertTrue(s.state.targetMarks.isEmpty())
+        // Mordent: upper, then lower, then off.
+        s.mark(com.stave.notation.model.Mark.MORDENT)
+        s.mark(com.stave.notation.model.Mark.MORDENT)
+        assertEquals(setOf(com.stave.notation.model.Mark.MORDENT_LOWER), s.state.targetMarks)
+        s.mark(com.stave.notation.model.Mark.MORDENT)
+        assertTrue(s.state.targetMarks.isEmpty())
+        s.tremolo(); s.tremolo()
+        assertEquals(2, s.state.targetTremolo)
+        s.dynamic(com.stave.notation.model.DynamicType.MF)
+        assertEquals(com.stave.notation.model.DynamicType.MF, s.state.targetDynamic)
+        s.dynamic(com.stave.notation.model.DynamicType.MF)
+        assertNull(s.state.targetDynamic)
+        // A rest takes a fermata but says no to a staccato.
+        s.rest()
+        assertNotNull(s.mark(com.stave.notation.model.Mark.STACCATO).message)
+        s.mark(com.stave.notation.model.Mark.FERMATA)
+        assertEquals(listOf(com.stave.notation.model.Mark.FERMATA), s.score.events(0)[1].marks)
+    }
+
+    @Test fun `hairpins span the selection, voices take the cursor or move notes`() {
+        val s = session()
+        listOf(C, D, E, F).forEach { s.pitch(it) }
+        val c = s.score.chords(0)
+        s.select(c[0].id); s.extendSelection(c[3].id)
+        s.hairpin(true)
+        val pin = s.score.spanners.filterIsInstance<com.stave.notation.model.Hairpin>().single()
+        assertEquals(c[0].id to c[3].id, pin.from to pin.to)
+        s.hairpin(true) // the same again removes it
+        assertTrue(s.score.spanners.none { it is com.stave.notation.model.Hairpin })
+        // Move the third note into voice 2.
+        s.select(c[2].id)
+        s.voice(1)
+        assertEquals(1, s.score.parts[0].staves[0].measures[0].voice(1).events.count { it is Chord })
+        // Note input in voice 2 from beat 1.
+        s.setMode(InputMode.NOTE)
+        s.voice(1)
+        s.moveCursor(Fraction.ZERO)
+        s.pitch(A)
+        assertEquals(1, s.state.voice)
+        assertEquals(2, s.score.parts[0].staves[0].measures[0].voice(1).events.count { it is Chord })
+    }
+
+    @Test fun `structure acts on the bar at the cursor`() {
+        val s = session(measures = 3)
+        listOf(C, D, E, F).forEach { s.pitch(it) } // cursor now in bar 2
+        assertEquals(1, s.state.focusMeasure)
+        s.clef(com.stave.notation.model.Clef.BASS)
+        assertEquals(com.stave.notation.model.Clef.BASS, s.score.parts[0].staves[0].clefAt(1))
+        s.key(KeySignature(3))
+        assertEquals(KeySignature(3), s.score.keyAt(1))
+        s.time(com.stave.notation.model.TimeSignature(3, 4))
+        assertEquals(Fraction.of(3, 4), s.score.lengthOf(1))
+        s.measureInfo("x") { it.copy(rehearsal = s.nextRehearsal()) }
+        assertEquals("A", s.score.measures[1].rehearsal)
+        assertEquals("B", s.nextRehearsal())
+        val bars = s.score.measureCount
+        s.insertBar()
+        assertEquals(bars + 1, s.score.measureCount)
+        s.deleteBar()
+        assertEquals(bars, s.score.measureCount)
+    }
+
+    @Test fun `lyrics work out hyphenation as you go, and chord symbols are checked`() {
+        val s = session()
+        listOf(C, D, E, F).forEach { s.pitch(it) }
+        val c = s.score.chords(0)
+        s.lyric(c[0].id, 0, "Hal", hyphen = true, extender = false)
+        s.lyric(s.nextEvent(c[0].id, true)!!, 0, "le", hyphen = true, extender = false)
+        s.lyric(c[2].id, 0, "lu", hyphen = false, extender = true)
+        val syl = s.score.chords(0).map { it.lyrics.singleOrNull()?.syllabic }
+        assertEquals(listOf(com.stave.notation.model.Syllabic.BEGIN, com.stave.notation.model.Syllabic.MIDDLE, com.stave.notation.model.Syllabic.END, null), syl)
+        assertTrue(s.score.chords(0)[2].lyrics.single().extender)
+        assertNotNull(s.chordSymbol(c[0].id, "Xmaj").message)
+        s.chordSymbol(c[0].id, "Am7")
+        assertEquals("Am7", s.score.markings.filterIsInstance<com.stave.notation.model.ChordSymbolMark>().single().symbol.text)
+        s.chordSymbol(c[0].id, "")
+        assertTrue(s.score.markings.isEmpty())
+    }
+
+    @Test fun `copy, paste, paste-to-fit, repeat, delete, transpose and flip`() {
+        val s = session(measures = 3)
+        listOf(C, D).forEach { s.pitch(it) }
+        val c = s.score.chords(0)
+        s.select(c[0].id); s.extendSelection(c[1].id)
+        s.copy()
+        assertTrue(s.state.hasClipboard)
+        s.repeatSelection()
+        assertEquals(listOf("C5", "D5", "C5", "D5"), s.score.names(0))
+        assertEquals(2, s.state.selection!!.events.size) // the repeat is selected
+        // Paste into bar 2, then squeeze it into a quarter's room as eighths.
+        s.select(s.score.events(1)[0].id)
+        s.paste()
+        assertEquals(listOf("C5", "D5"), s.score.names(1))
+        val bar2 = s.score.chords(1)
+        s.select(bar2[0].id)
+        s.paste(fit = true) // a single quarter selected: half the room
+        assertEquals(listOf("C5", "D5", "D5"), s.score.names(1))
+        assertEquals(DurationType.EIGHTH, s.score.chords(1)[0].duration.type)
+        s.delete()
+        assertTrue(s.score.chords(1).size < 3)
+        // Transpose the whole score up a major second, key and all.
+        s.clearSelection()
+        s.transpose(com.stave.notation.model.Interval.MAJOR_SECOND, diatonic = false, changeKeys = true)
+        assertEquals(KeySignature(2), s.score.keyAt(0))
+        assertEquals(listOf("D5", "E5", "D5", "E5"), s.score.names(0))
+        // Flip: C5's automatic stem points down, so a flip makes it up.
+        s.select(s.score.chords(0)[0].id)
+        s.flip()
+        assertEquals(com.stave.notation.model.StemDirection.UP, s.score.chords(0)[0].stem)
+        s.resetLayout()
+        assertEquals(com.stave.notation.model.StemDirection.AUTO, s.score.chords(0)[0].stem)
+        s.selectStaff()
+        assertTrue(s.state.selection!!.events.size > 4)
+    }
 }

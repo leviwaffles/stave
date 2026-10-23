@@ -1,6 +1,48 @@
 package com.stave.ui.notation.editor
 
 import com.stave.notation.model.AddGrace
+import com.stave.notation.model.AddHairpin
+import com.stave.notation.model.ChordSymbol
+import com.stave.notation.model.ChordSymbolMark
+import com.stave.notation.model.Clef
+import com.stave.notation.model.DeleteMeasures
+import com.stave.notation.model.Fragment
+import com.stave.notation.model.Hairpin
+import com.stave.notation.model.InsertMeasures
+import com.stave.notation.model.Interval
+import com.stave.notation.model.KeyAt
+import com.stave.notation.model.Lyric
+import com.stave.notation.model.MeasureInfo
+import com.stave.notation.model.MoveToVoice
+import com.stave.notation.model.Paste
+import com.stave.notation.model.RemoveSpanner
+import com.stave.notation.model.SetChordSymbol
+import com.stave.notation.model.SetClefAt
+import com.stave.notation.model.SetDynamic
+import com.stave.notation.model.SetKeySignature
+import com.stave.notation.model.SetLyric
+import com.stave.notation.model.SetMark
+import com.stave.notation.model.SetMeasureInfo
+import com.stave.notation.model.SetMeasureLength
+import com.stave.notation.model.SetStems
+import com.stave.notation.model.SetCurveSides
+import com.stave.notation.model.SetTempo
+import com.stave.notation.model.SetText
+import com.stave.notation.model.SetTimeSignature
+import com.stave.notation.model.SetTremolo
+import com.stave.notation.model.Slur
+import com.stave.notation.model.StemDirection
+import com.stave.notation.model.Step
+import com.stave.notation.model.SwapVoices
+import com.stave.notation.model.Syllabic
+import com.stave.notation.model.Tempo
+import com.stave.notation.model.TextKind
+import com.stave.notation.model.TextMark
+import com.stave.notation.model.TimeSignature
+import com.stave.notation.model.Transpose
+import com.stave.notation.model.Dynamic
+import com.stave.notation.model.DynamicType
+import com.stave.notation.model.Mark
 import com.stave.notation.model.AddNote
 import com.stave.notation.model.AddSlur
 import com.stave.notation.model.Chord
@@ -65,7 +107,18 @@ data class EditorState(
     val highlighted: Set<ElementId>,
     /** The key at the cursor (or selection): spells the chromatic keys. */
     val key: KeySignature,
+    /** The voice notes are written in (0-based). */
+    val voice: Int = 0,
+    /** What R4–R6 act on: the first selected or last written event, and the bar it's in. */
+    val targetEvent: ElementId? = null,
+    val focusMeasure: Int = 0,
+    /** Marks every target already has (so the buttons show as on), its tremolo and dynamic. */
+    val targetMarks: Set<Mark> = emptySet(),
+    val targetTremolo: Int = 0,
+    val targetDynamic: DynamicType? = null,
+    val hasClipboard: Boolean = false,
 ) {
+    val rangeSelected: Boolean get() = (selection?.events?.size ?: 0) >= 2
     /** What the note-editing buttons (octave, accidentals, respell, tie) would act on. */
     val hasTarget: Boolean get() = highlighted.isNotEmpty()
 }
@@ -125,9 +178,18 @@ class EditorSession(
             mode == InputMode.NOTE -> lastNotes.toSet()
             else -> emptySet()
         }
+        val targets = targetEvents()
+        val target = targets.firstOrNull()
         return EditorState(
             mode, entryMode, cursor, duration, dots, tuplet, chord, grace, slurFrom != null, lastPitch, sel,
             history.canUndo, history.canRedo, history.undoLabel, history.redoLabel, highlighted, keyAt(focusMeasure()),
+            voice = cursor.voice,
+            targetEvent = target?.id,
+            focusMeasure = focusMeasure(),
+            targetMarks = if (targets.isEmpty()) emptySet() else Mark.entries.filter { m -> targets.all { m in it.marks } }.toSet(),
+            targetTremolo = (target as? Chord)?.tremolo ?: 0,
+            targetDynamic = target?.let { t -> score.markings.filterIsInstance<Dynamic>().firstOrNull { it.event == t.id }?.level },
+            hasClipboard = clipboard != null,
         )
     }
 
@@ -253,7 +315,8 @@ class EditorSession(
         cursor = cursor.copy(at = cursor.at + plan.length)
         tuplet = null
         if (pitches == null) {
-            lastEvent = null
+            // A rest can take a fermata or breath mark next, so it becomes the target too.
+            lastEvent = seed
             lastNotes = emptyList()
             return Effect.NONE
         }
@@ -521,6 +584,368 @@ class EditorSession(
             val keepNotes = (e as? Chord)?.sorted?.map { it.id }
             if (!run(EnterEvent(loc.staff, loc.voice, at, d, pitches, EntryMode.OVERWRITE, ids.next(), keepEvent = id, keepNotes = keepNotes), key)) return failed()
         }
+        return Effect.NONE
+    }
+
+    // ============================================================ R4: articulations and ornaments
+
+    /** The events R4 and R5 act on: the selection, or the note (or rest) just written. */
+    private fun targetEvents(): List<Event> = when (mode) {
+        InputMode.SELECT -> selectedEvents().filter { !it.isGrace }
+        InputMode.NOTE -> listOfNotNull(lastEvent?.let { event(it) })
+    }
+
+    private fun noTarget() = Effect(message = if (mode == InputMode.SELECT) "Select the notes first" else "Enter or select a note first")
+
+    /** Toggles [mark] on the targets (on unless every one has it). Mordent cycles upper, lower, off. */
+    fun mark(mark: Mark): Effect {
+        val all = targetEvents()
+        val targets = all.filter { it is Chord || mark.onRests }
+        if (targets.isEmpty()) return if (all.isNotEmpty()) Effect(message = "Rests take only fermatas and breath marks") else noTarget()
+        val ids = targets.map { it.id }
+        if (mark == Mark.MORDENT || mark == Mark.MORDENT_LOWER) {
+            val command = when {
+                targets.all { Mark.MORDENT in it.marks } -> SetMark(ids, Mark.MORDENT_LOWER, true)
+                targets.all { Mark.MORDENT_LOWER in it.marks } -> SetMark(ids, Mark.MORDENT_LOWER, false)
+                else -> SetMark(ids, Mark.MORDENT, true)
+            }
+            return if (run(command)) Effect.NONE else failed()
+        }
+        val on = !targets.all { mark in it.marks }
+        return if (run(SetMark(ids, mark, on))) Effect.NONE else failed()
+    }
+
+    /** Tremolo strokes cycle 1, 2, 3, none. */
+    fun tremolo(): Effect {
+        val chords = targetEvents().filterIsInstance<Chord>()
+        if (chords.isEmpty()) return noTarget()
+        val next = (chords.first().tremolo + 1) % 4
+        return if (run(SetTremolo(chords.map { it.id }, next))) Effect.NONE else failed()
+    }
+
+    // ============================================================ R5: dynamics, hairpins, voices
+
+    /** Puts a dynamic on the first target, or takes it off when it's already that one. */
+    fun dynamic(level: DynamicType): Effect {
+        val target = targetEvents().firstOrNull() ?: return noTarget()
+        val existing = score.markings.filterIsInstance<Dynamic>().firstOrNull { it.event == target.id }
+        val command = SetDynamic(existing?.id ?: ids.next(), target.id, if (existing?.level == level) null else level)
+        return if (run(command)) Effect.NONE else failed()
+    }
+
+    /** A hairpin over the selected range (in note input: from the last note to the end of its bar). */
+    fun hairpin(crescendo: Boolean): Effect {
+        val events = targetEvents()
+        val from = events.firstOrNull() ?: return noTarget()
+        val to = if (events.size >= 2) events.last() else {
+            val at = score.locate(from.id) ?: return Effect.NONE
+            score.staff(at.staff)!!.measures[at.measure].voice(at.voice).events.lastOrNull { !it.isGrace } ?: from
+        }
+        if (to.id == from.id) return Effect(message = "A hairpin needs room: select from its first note to its last")
+        val existing = score.spanners.filterIsInstance<Hairpin>().firstOrNull { it.from == from.id }
+        if (existing != null && existing.to == to.id && existing.crescendo == crescendo) {
+            return if (run(RemoveSpanner(existing.id))) Effect.NONE else failed()
+        }
+        return if (run(AddHairpin(ids.next(), from.id, to.id, crescendo))) Effect.NONE else failed()
+    }
+
+    /** Note input writes in [voice]; with a selection, the selected notes move to it. */
+    fun voice(voice: Int): Effect {
+        require(voice in 0..3)
+        if (mode == InputMode.SELECT) {
+            val chords = selectedEvents().filterIsInstance<Chord>().filter { !it.isGrace }
+            if (chords.isEmpty()) return noTarget()
+            return if (run(MoveToVoice(chords.map { it.id }, voice, ids.next()))) Effect.NONE else failed()
+        }
+        cursor = cursor.copy(voice = voice)
+        lastEvent = null
+        lastNotes = emptyList()
+        return Effect.NONE
+    }
+
+    // ============================================================ R6: structure
+
+    fun clef(clef: Clef): Effect = if (run(SetClefAt(cursor.staff, focusMeasure(), clef))) Effect.NONE else failed()
+
+    fun key(key: KeySignature?): Effect {
+        val m = focusMeasure()
+        return if (run(SetKeySignature(m, if (m == 0) key ?: KeySignature.C_MAJOR else key))) Effect.NONE else failed()
+    }
+
+    fun time(time: TimeSignature): Effect = if (run(SetTimeSignature(focusMeasure(), time, ids.next()))) Effect.NONE else failed()
+
+    /** Pickup (bar 1) or irregular bar length; null makes the bar full again. */
+    fun measureLength(length: Fraction?): Effect = if (run(SetMeasureLength(focusMeasure(), length, ids.next()))) Effect.NONE else failed()
+
+    fun tempo(tempo: Tempo?): Effect = if (run(SetTempo(focusMeasure(), tempo))) Effect.NONE else failed()
+
+    /** Changes the bar's shared settings (barline, repeats, ending, jump, sign, rehearsal mark). */
+    fun measureInfo(label: String, change: (MeasureInfo) -> MeasureInfo): Effect {
+        val m = focusMeasure()
+        return if (run(SetMeasureInfo(m, change(score.measures[m]), label))) Effect.NONE else failed()
+    }
+
+    /** The next unused rehearsal letter (A, B, … Z, then AA). */
+    fun nextRehearsal(): String {
+        val used = score.measures.mapNotNull { it.rehearsal }.toSet()
+        var n = 0
+        while (true) {
+            val label = if (n < 26) ('A' + n).toString() else ('A' + (n / 26 - 1)).toString() + ('A' + n % 26)
+            if (label !in used) return label
+            n++
+        }
+    }
+
+    /** Text of [kind] on the target event: replaces the one there, or adds it; blank removes. */
+    fun text(kind: TextKind, text: String): Effect {
+        val target = targetEvents().firstOrNull() ?: eventAtCursor() ?: return noTarget()
+        val existing = score.markings.filterIsInstance<TextMark>().firstOrNull { it.event == target.id && it.kind == kind }
+        if (existing == null && text.isBlank()) return Effect.NONE
+        return if (run(SetText(existing?.id ?: ids.next(), target.id, text, kind))) Effect.NONE else failed()
+    }
+
+    /** The event text, lyrics and chord symbols go on when nothing is selected or just written. */
+    fun textTarget(): ElementId? = (targetEvents().firstOrNull() ?: eventAtCursor())?.id
+
+    /**
+     * A syllable under [event] in [verse]. [hyphen] means the word goes on (a hyphen follows);
+     * whether this syllable starts, continues or ends a word follows from the one before.
+     */
+    fun lyric(event: ElementId, verse: Int, text: String, hyphen: Boolean, extender: Boolean): Effect {
+        val chord = event(event) as? Chord ?: return Effect(message = "Lyrics go under notes")
+        val before = chordsInVoice(event).takeWhile { it.id != event }.lastOrNull { c -> c.lyrics.any { it.verse == verse } }
+        val continuing = before?.lyrics?.firstOrNull { it.verse == verse }?.continues == true
+        val syllabic = when {
+            hyphen && continuing -> Syllabic.MIDDLE
+            hyphen -> Syllabic.BEGIN
+            continuing -> Syllabic.END
+            else -> Syllabic.SINGLE
+        }
+        val lyric = if (text.isBlank()) null else Lyric(verse, text.trim(), syllabic, extender)
+        if (lyric == null && chord.lyrics.none { it.verse == verse }) return Effect.NONE
+        return if (run(SetLyric(event, verse, lyric), "+lyric:$event:$verse")) Effect.NONE else failed()
+    }
+
+    /** A chord symbol typed as text; blank removes it. Says why when it isn't a chord symbol. */
+    fun chordSymbol(event: ElementId, text: String): Effect {
+        val existing = score.markings.filterIsInstance<ChordSymbolMark>().firstOrNull { it.event == event }
+        if (text.isBlank()) return if (existing == null) Effect.NONE else if (run(SetChordSymbol(existing.id, event, null))) Effect.NONE else failed()
+        val symbol = ChordSymbol.parse(text) ?: return Effect(message = "“${text.trim()}” isn't a chord symbol (try C, Am7, F♯m7♭5, B♭maj7/D)")
+        return if (run(SetChordSymbol(existing?.id ?: ids.next(), event, symbol))) Effect.NONE else failed()
+    }
+
+    /** The chord (or with [chordsOnly] false, any event) after [event] in its voice, skipping tied-over notes. */
+    fun nextEvent(event: ElementId, chordsOnly: Boolean): ElementId? {
+        val list = voiceOf(event)
+        val tiedInto = score.spanners.filterIsInstance<Tie>().map { it.to }.toSet()
+        val i = list.indexOfFirst { it.id == event }
+        if (i < 0) return null
+        return list.drop(i + 1).firstOrNull { e -> !e.isGrace && (!chordsOnly || (e is Chord && e.notes.none { it.id in tiedInto })) }?.id
+    }
+
+    fun previousEvent(event: ElementId, chordsOnly: Boolean): ElementId? {
+        val list = voiceOf(event)
+        val i = list.indexOfFirst { it.id == event }
+        if (i <= 0) return null
+        return list.take(i).lastOrNull { e -> !e.isGrace && (!chordsOnly || e is Chord) }?.id
+    }
+
+    private fun voiceOf(event: ElementId): List<Event> {
+        val at = score.locate(event) ?: return emptyList()
+        return score.staff(at.staff)!!.measures.flatMap { it.voice(at.voice).events }
+    }
+
+    private fun chordsInVoice(event: ElementId) = voiceOf(event).filterIsInstance<Chord>().filter { !it.isGrace }
+
+    /** The event starting at the cursor (often a rest waiting to be written over). */
+    private fun eventAtCursor(): Event? = voiceEvents().firstOrNull { (s, e) -> s == cursor.at && !e.isGrace }?.second
+
+    /** Adds a bar before the current one (after the last, at the end of the score). */
+    fun insertBar(): Effect {
+        val at = if (mode == InputMode.NOTE && cursor.at >= Timeline.total(score)) score.measureCount else focusMeasure()
+        return if (run(InsertMeasures(at, 1, ids.next()))) Effect.NONE else failed()
+    }
+
+    /** Deletes the selected bars (or the one at the cursor). */
+    fun deleteBar(): Effect {
+        val measures = selectedMeasures().ifEmpty { listOf(focusMeasure()) }
+        if (measures.size >= score.measureCount) return Effect(message = "A score keeps at least one bar")
+        val from = measures.min()
+        if (!run(DeleteMeasures(from, measures.max() - from + 1))) return failed()
+        selection = null
+        return Effect.NONE
+    }
+
+    private fun selectedMeasures(): List<Int> = selection?.events?.mapNotNull { score.locate(it)?.measure }?.distinct()?.sorted().orEmpty()
+
+    // ============================================================ selection tools
+
+    private var clipboard: Fragment? = null
+
+    fun copy(): Effect {
+        val sel = selection ?: return noTarget()
+        clipboard = runCatching { Fragment.copy(score, sel.events) }.getOrElse { return Effect(message = it.message) }
+        return Effect(message = "Copied")
+    }
+
+    fun cut(): Effect {
+        val sel = selection ?: return noTarget()
+        clipboard = runCatching { Fragment.copy(score, sel.events) }.getOrElse { return Effect(message = it.message) }
+        return delete()
+    }
+
+    /** Pastes the clipboard at the selection (or cursor). With [fit], it's squeezed or stretched to fill the selected range. */
+    fun paste(fit: Boolean = false): Effect {
+        val frag = clipboard ?: return Effect(message = "Copy something first")
+        val (at, voice) = pasteTarget() ?: return Effect(message = "Select where to paste")
+        var scale = 0
+        if (fit) {
+            val sel = selection?.events.orEmpty()
+            val starts = sel.mapNotNull { start(it) }
+            val ends = sel.mapNotNull { id -> start(id)?.let { s -> s + (event(id)?.timeLength ?: Fraction.ZERO) } }
+            if (starts.isEmpty()) return Effect(message = "Select the range to fill")
+            scale = when ((ends.max() - starts.min()) / frag.length) {
+                Fraction.ONE -> 0
+                Fraction.of(2, 1) -> 1
+                Fraction.of(4, 1) -> 2
+                Fraction.of(1, 2) -> -1
+                Fraction.of(1, 4) -> -2
+                else -> return Effect(message = "To fit, the selection must be 1/4, 1/2, 2 or 4 times as long as what was copied")
+            }
+        }
+        if (!run(Paste(cursor.staff, voice, at, frag, ids.next(), scale))) return failed()
+        val factor = when { scale > 0 -> Fraction.of(1 shl scale, 1); scale < 0 -> Fraction.of(1, 1 shl -scale); else -> Fraction.ONE }
+        selectSpan(voice, at, at + frag.length * factor)
+        return Effect.NONE
+    }
+
+    /** Selects what now lies in [a]..[b] of [voice] (after a paste, the pasted music). */
+    private fun selectSpan(voice: Int, a: Fraction, b: Fraction) {
+        val starts = Timeline.starts(score)
+        val events = score.staff(cursor.staff)!!.measures.flatMapIndexed { m, c -> c.voice(voice).timed().map { (p, e) -> starts[m] + p to e } }
+            .filter { (p, e) -> p >= a && p < b && !e.isGrace }.map { it.second.id }
+        if (events.isNotEmpty() && mode == InputMode.SELECT) selection = Selection(events)
+    }
+
+    /** Copies the selection and pastes it straight after itself. */
+    fun repeatSelection(): Effect {
+        val sel = selection ?: return noTarget()
+        val frag = runCatching { Fragment.copy(score, sel.events) }.getOrElse { return Effect(message = it.message) }
+        val first = score.locate(sel.events.first()) ?: return Effect.NONE
+        val end = sel.events.mapNotNull { id -> start(id)?.let { s -> s + (event(id)?.timeLength ?: Fraction.ZERO) } }.max()
+        if (!run(Paste(first.staff, first.voice, end, frag, ids.next()))) return failed()
+        selectSpan(first.voice, end, end + frag.length)
+        return Effect.NONE
+    }
+
+    private fun pasteTarget(): Pair<Fraction, Int>? = when (mode) {
+        InputMode.NOTE -> cursor.at to cursor.voice
+        InputMode.SELECT -> selection?.events?.firstOrNull()?.let { id ->
+            val at = score.locate(id) ?: return null
+            (start(id) ?: return null) to at.voice
+        }
+    }
+
+    /** Deletes the selected notes, leaving rests. */
+    fun delete(): Effect {
+        val chords = selectedEvents().filterIsInstance<Chord>()
+        if (chords.isEmpty()) return noTarget()
+        val key = nextBatch()
+        chords.forEach { c -> if (!run(ToRest(c.id), key)) return failed() }
+        return Effect.NONE
+    }
+
+    /**
+     * Transposes the selection (or, with nothing selected, the whole score) by [interval], or
+     * diatonically within the key. With [changeKeys] the key signatures move by the same interval.
+     */
+    fun transpose(interval: Interval, diatonic: Boolean, changeKeys: Boolean): Effect {
+        val whole = selection == null || mode != InputMode.SELECT
+        val chords = if (!whole) selectedEvents().filterIsInstance<Chord>()
+        else score.allStaves.flatMap { (_, s) -> s.measures.flatMap { m -> m.voices.flatMap { it.events } } }.filterIsInstance<Chord>()
+        if (chords.isEmpty()) return Effect(message = "There are no notes to transpose")
+        val eventIds = chords.map { it.id }.toSet()
+        val symbols = score.markings.filterIsInstance<ChordSymbolMark>().filter { whole || it.event in eventIds }.map { it.id }
+        val keys = if (!changeKeys || diatonic) emptyList() else {
+            val measures = if (whole) score.measures.indices.toList() else selectedMeasures()
+            measures.filter { it == measures.first() || score.measures[it].key != null }.map { m -> KeyAt(m, transposeKey(score.keyAt(m), interval)) }
+        }
+        return if (run(Transpose(chords.flatMap { c -> c.notes.map { it.id } }, symbols, interval, diatonic, keys))) Effect.NONE else failed()
+    }
+
+    private fun transposeKey(key: KeySignature, interval: Interval): KeySignature {
+        val tonic = Spelling.circle(key.fifths)
+        val moved = Spelling.transpose(Pitch(tonic.step, tonic.alter, 4), interval)
+        // The new tonic's place on the circle of fifths: its letter's place, plus 7 per sharp.
+        val letterFifths = mapOf(Step.F to -1, Step.C to 0, Step.G to 1, Step.D to 2, Step.A to 3, Step.E to 4, Step.B to 5)
+        var fifths = letterFifths.getValue(moved.step) + 7 * moved.alter
+        if (fifths > 7) fifths -= 12
+        if (fifths < -7) fifths += 12
+        return KeySignature(fifths, key.mode)
+    }
+
+    /** Swaps voices 1 and 2 in the selected bars. */
+    fun swapVoices(): Effect {
+        val measures = selectedMeasures().ifEmpty { return noTarget() }
+        if (!run(SwapVoices(cursor.staff, measures.min(), measures.max(), 0, 1, ids.next()))) return failed()
+        selection = null
+        return Effect.NONE
+    }
+
+    /** Flips stems of the selected chords, and the ties and slurs that start on them. */
+    fun flip(): Effect {
+        val chords = selectedEvents().filterIsInstance<Chord>().filter { !it.isGrace }
+        if (chords.isEmpty()) return noTarget()
+        val key = nextBatch()
+        // Stems: the opposite of what's shown now (automatic stems point away from the middle line).
+        chords.groupBy { autoUp(it) }.forEach { (up, list) ->
+            if (!run(SetStems(list.map { it.id }, if (up) StemDirection.DOWN else StemDirection.UP), key)) return failed()
+        }
+        val ids = chords.map { it.id }.toSet()
+        val noteIds = chords.flatMap { c -> c.notes.map { it.id } }.toSet()
+        val sides = HashMap<String, Boolean?>()
+        score.spanners.forEach { sp ->
+            when (sp) {
+                is Slur -> if (sp.from in ids) sides[sp.id.value.toString()] = !(sp.above ?: true)
+                is Tie -> if (sp.from in noteIds) sides[sp.id.value.toString()] = !(sp.above ?: false)
+                is Hairpin -> Unit
+            }
+        }
+        if (sides.isNotEmpty() && !run(SetCurveSides(sides), key)) return failed()
+        return Effect.NONE
+    }
+
+    /** Back to automatic stems, ties and slurs for the selection. */
+    fun resetLayout(): Effect {
+        val chords = selectedEvents().filterIsInstance<Chord>()
+        if (chords.isEmpty()) return noTarget()
+        val key = nextBatch()
+        if (!run(SetStems(chords.map { it.id }, StemDirection.AUTO), key)) return failed()
+        val ids = chords.map { it.id }.toSet()
+        val noteIds = chords.flatMap { c -> c.notes.map { it.id } }.toSet()
+        val sides = score.spanners.filter { (it is Slur && it.from in ids) || (it is Tie && it.from in noteIds) }.associate { it.id.value.toString() to (null as Boolean?) }
+        if (sides.isNotEmpty() && !run(SetCurveSides(sides), key)) return failed()
+        return Effect.NONE
+    }
+
+    private fun autoUp(c: Chord): Boolean = when (c.stem) {
+        StemDirection.UP -> true
+        StemDirection.DOWN -> false
+        StemDirection.AUTO -> {
+            val at = score.locate(c.id)
+            if (at != null && at.voice > 0) at.voice % 2 == 0
+            else {
+                val clef = at?.let { score.staff(it.staff)!!.clefAt(it.measure) } ?: score.staff(cursor.staff)!!.clef
+                c.notes.map { clef.staffStep(it.pitch) }.let { s -> (s.max() - 4) < (4 - s.min()) }
+            }
+        }
+    }
+
+    /** Selects the whole staff (a double tap). */
+    fun selectStaff(): Effect {
+        val events = score.staff(cursor.staff)!!.measures.flatMap { it.voice(cursor.voice).events }.filter { !it.isGrace }.map { it.id }
+        if (mode != InputMode.SELECT) setMode(InputMode.SELECT)
+        selection = Selection(events)
         return Effect.NONE
     }
 

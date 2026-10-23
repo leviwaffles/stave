@@ -106,6 +106,72 @@ class NotationAppTest {
         return s
     }
 
+    /**
+     * Phase 3 engraving: articulations, ornaments, tremolo, arpeggio, breath and fermata; dynamics,
+     * hairpins and expression text; staff text, chord symbols and lyrics (hyphen, extender, two
+     * verses); two voices; clef, key (with cancellation) and meter changes; repeats with
+     * endings, segno, D.C. al Fine and a rehearsal mark.
+     */
+    private fun breadth(): Score {
+        val ids = IdSource.counter()
+        var s = Scores.singleStaff(ids, ScoreInfo("Breadth"), key = KeySignature(2), time = TimeSignature(4, 4), measures = 6)
+        val staff = s.parts[0].staves[0].id
+        fun c(d: Duration, vararg p: Pitch): Chord = Chord(ids.next(), d, p.map { Note(ids.next(), it) })
+        fun d(t: DurationType, dots: Int = 0) = Duration(t, dots)
+        fun g(st: Step, o: Int, a: Int = 0) = Pitch(st, a, o)
+        val q = d(DurationType.QUARTER); val h = d(DurationType.HALF); val e = d(DurationType.EIGHTH)
+        val b1 = listOf(c(q, g(Step.D, 5)), c(q, g(Step.E, 5)), c(q, g(Step.F, 5, 1)), c(q, g(Step.A, 4)))
+        val b2 = listOf(c(e, g(Step.G, 4)), c(e, g(Step.A, 4)), c(q, g(Step.B, 4)), c(h, g(Step.D, 4), g(Step.F, 4, 1), g(Step.A, 4), g(Step.D, 5)))
+        val b3v1 = listOf(c(h, g(Step.F, 5, 1)), c(h, g(Step.E, 5)))
+        val b3v2 = listOf(c(q, g(Step.A, 4)), c(q, g(Step.B, 4)), c(h, g(Step.C, 5, 1)))
+        val b4 = listOf(c(d(DurationType.WHOLE), g(Step.D, 5)))
+        val b5 = listOf(c(q, g(Step.B, 3)), c(q, g(Step.C, 4)), c(h, g(Step.D, 4)))
+        val b6 = listOf(c(d(DurationType.HALF, 1), g(Step.G, 3)))
+        s = SetVoice(staff, 0, 0, b1).apply(s)
+        s = SetVoice(staff, 1, 0, b2).apply(s)
+        s = SetVoice(staff, 2, 0, b3v1).apply(s)
+        s = SetVoice(staff, 2, 1, b3v2).apply(s)
+        s = SetVoice(staff, 3, 0, b4).apply(s)
+        s = SetVoice(staff, 4, 0, b5).apply(s)
+        s = SetVoice(staff, 5, 0, b6 + Rest(ids.next(), q, marks = listOf(com.stave.notation.model.Mark.FERMATA))).apply(s)
+        s = com.stave.notation.model.SetTimeSignature(5, TimeSignature(3, 4), ids.next()).apply(s)
+        s = com.stave.notation.model.SetMark(listOf(b1[0].id), com.stave.notation.model.Mark.STACCATO, true).apply(s)
+        s = com.stave.notation.model.SetMark(listOf(b1[1].id), com.stave.notation.model.Mark.TENUTO, true).apply(s)
+        s = com.stave.notation.model.SetMark(listOf(b1[1].id), com.stave.notation.model.Mark.ACCENT, true).apply(s)
+        s = com.stave.notation.model.SetMark(listOf(b1[2].id), com.stave.notation.model.Mark.TRILL, true).apply(s)
+        s = com.stave.notation.model.SetMark(listOf(b1[3].id), com.stave.notation.model.Mark.MARCATO, true).apply(s)
+        s = com.stave.notation.model.SetMark(listOf(b1[3].id), com.stave.notation.model.Mark.BREATH, true).apply(s)
+        s = com.stave.notation.model.SetMark(listOf(b2[2].id), com.stave.notation.model.Mark.MORDENT, true).apply(s)
+        s = com.stave.notation.model.SetMark(listOf(b2[3].id), com.stave.notation.model.Mark.ARPEGGIO, true).apply(s)
+        s = com.stave.notation.model.SetMark(listOf(b2[3].id), com.stave.notation.model.Mark.FERMATA, true).apply(s)
+        s = com.stave.notation.model.SetTremolo(listOf(b4[0].id), 3).apply(s)
+        s = com.stave.notation.model.SetMark(listOf(b5[0].id), com.stave.notation.model.Mark.STACCATO, true).apply(s)
+        s = com.stave.notation.model.SetDynamic(ids.next(), b1[0].id, com.stave.notation.model.DynamicType.P).apply(s)
+        s = com.stave.notation.model.AddHairpin(ids.next(), b1[0].id, b1[3].id, true).apply(s)
+        s = com.stave.notation.model.SetDynamic(ids.next(), b2[0].id, com.stave.notation.model.DynamicType.F).apply(s)
+        s = com.stave.notation.model.SetText(ids.next(), b2[0].id, "dolce", com.stave.notation.model.TextKind.EXPRESSION).apply(s)
+        s = com.stave.notation.model.SetText(ids.next(), b4[0].id, "pizz.", com.stave.notation.model.TextKind.STAFF).apply(s)
+        s = com.stave.notation.model.SetChordSymbol(ids.next(), b1[0].id, com.stave.notation.model.ChordSymbol.parse("D")).apply(s)
+        s = com.stave.notation.model.SetChordSymbol(ids.next(), b1[2].id, com.stave.notation.model.ChordSymbol.parse("F#m7b5/C")).apply(s)
+        s = com.stave.notation.model.SetChordSymbol(ids.next(), b2[3].id, com.stave.notation.model.ChordSymbol.parse("Bbmaj7#11")).apply(s)
+        s = com.stave.notation.model.SetLyric(b1[0].id, 0, com.stave.notation.model.Lyric(0, "Hal", com.stave.notation.model.Syllabic.BEGIN)).apply(s)
+        s = com.stave.notation.model.SetLyric(b1[1].id, 0, com.stave.notation.model.Lyric(0, "le", com.stave.notation.model.Syllabic.MIDDLE)).apply(s)
+        s = com.stave.notation.model.SetLyric(b1[2].id, 0, com.stave.notation.model.Lyric(0, "lu", com.stave.notation.model.Syllabic.MIDDLE)).apply(s)
+        s = com.stave.notation.model.SetLyric(b1[3].id, 0, com.stave.notation.model.Lyric(0, "jah", com.stave.notation.model.Syllabic.END, extender = true)).apply(s)
+        s = com.stave.notation.model.SetLyric(b2[2].id, 0, com.stave.notation.model.Lyric(0, "sing")).apply(s)
+        s = com.stave.notation.model.SetLyric(b1[0].id, 1, com.stave.notation.model.Lyric(1, "Glo", com.stave.notation.model.Syllabic.BEGIN)).apply(s)
+        s = com.stave.notation.model.SetLyric(b1[1].id, 1, com.stave.notation.model.Lyric(1, "ry", com.stave.notation.model.Syllabic.END)).apply(s)
+        val info = { m: Int -> s.measures[m] }
+        s = com.stave.notation.model.SetMeasureInfo(0, info(0).copy(rehearsal = "A", marker = com.stave.notation.model.Marker.SEGNO), "x").apply(s)
+        s = com.stave.notation.model.SetMeasureInfo(1, info(1).copy(startRepeat = true), "x").apply(s)
+        s = com.stave.notation.model.SetMeasureInfo(2, info(2).copy(endBarline = com.stave.notation.model.Barline.REPEAT_END, volta = com.stave.notation.model.Volta(listOf(1))), "x").apply(s)
+        s = com.stave.notation.model.SetMeasureInfo(3, info(3).copy(volta = com.stave.notation.model.Volta(listOf(2)), jump = com.stave.notation.model.Jump.FINE, endBarline = com.stave.notation.model.Barline.DOUBLE), "x").apply(s)
+        s = com.stave.notation.model.SetMeasureInfo(5, info(5).copy(jump = com.stave.notation.model.Jump.DC_AL_FINE), "x").apply(s)
+        s = com.stave.notation.model.SetClefAt(staff, 4, Clef.BASS).apply(s)
+        s = SetKeySignature(4, KeySignature(-1)).apply(s)
+        return s
+    }
+
     /** Phase 2 engraving: beams (sloped, flat, secondary, hooks), tuplet numbers and brackets, ties, slurs, grace notes. */
     private fun phrasing(): Score {
         val ids = IdSource.counter()
@@ -133,6 +199,7 @@ class NotationAppTest {
 
     @Test fun `engraving goldens`() {
         engrave(phrasing()).captureRoboImage("src/test/goldens/notation/phrasing.png")
+        engrave(breadth()).captureRoboImage("src/test/goldens/notation/breadth.png")
         engrave(Samples.odeToJoy(IdSource.counter())).captureRoboImage("src/test/goldens/notation/ode-to-joy.png")
         engrave(specimen()).captureRoboImage("src/test/goldens/notation/specimen.png")
         val bass = Scores.singleStaff(IdSource.counter(), ScoreInfo("Clefs"), clef = Clef.BASS, key = KeySignature(5), time = TimeSignature.COMMON, measures = 2)

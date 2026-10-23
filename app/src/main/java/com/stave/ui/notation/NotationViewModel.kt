@@ -10,7 +10,16 @@ import com.stave.data.settings.SettingsStore
 import com.stave.domain.repository.ScoreRepository
 import com.stave.notation.engrave.StaffLayout
 import com.stave.notation.engrave.SystemLayout
+import com.stave.notation.model.Clef
 import com.stave.notation.model.Command
+import com.stave.notation.model.DynamicType
+import com.stave.notation.model.Interval
+import com.stave.notation.model.KeySignature
+import com.stave.notation.model.Mark
+import com.stave.notation.model.MeasureInfo
+import com.stave.notation.model.Tempo
+import com.stave.notation.model.TextKind
+import com.stave.notation.model.TimeSignature
 import com.stave.notation.model.DocumentStore
 import com.stave.notation.model.DurationType
 import com.stave.notation.model.ElementId
@@ -173,6 +182,39 @@ class NotationViewModel @AssistedInject constructor(
     fun beginDrag(event: ElementId): Boolean = session?.beginDrag(event) ?: false
     fun dragTo(steps: Int) = act { it.dragTo(steps) }
     fun endDrag() { session?.endDrag() }
+
+    // R4–R6 and the selection tools
+    override fun mark(mark: Mark) = act { it.mark(mark) }
+    override fun tremolo() = act { it.tremolo() }
+    override fun dynamic(level: DynamicType) = act { it.dynamic(level) }
+    override fun hairpin(crescendo: Boolean) = act { it.hairpin(crescendo) }
+    override fun voice(voice: Int) = act { it.voice(voice) }
+    override fun clef(clef: Clef) = act { it.clef(clef) }
+    override fun key(key: KeySignature?) = act { it.key(key) }
+    override fun time(time: TimeSignature) = act { it.time(time) }
+    override fun measureLength(length: Fraction?) = act { it.measureLength(length) }
+    override fun tempo(tempo: Tempo?) = act { it.tempo(tempo) }
+    override fun measureInfo(label: String, change: (MeasureInfo) -> MeasureInfo) = act { it.measureInfo(label, change) }
+    override fun nextRehearsal(): String = session?.nextRehearsal() ?: "A"
+    override fun text(kind: TextKind, text: String) = act { it.text(kind, text) }
+    override fun textTarget(): ElementId? = session?.textTarget()
+    override fun lyric(event: ElementId, verse: Int, text: String, hyphen: Boolean, extender: Boolean) = act { it.lyric(event, verse, text, hyphen, extender) }
+    override fun chordSymbol(event: ElementId, text: String) = act { it.chordSymbol(event, text) }
+    override fun nextEvent(event: ElementId, chordsOnly: Boolean): ElementId? = session?.nextEvent(event, chordsOnly)
+    override fun previousEvent(event: ElementId, chordsOnly: Boolean): ElementId? = session?.previousEvent(event, chordsOnly)
+    override fun focus(event: ElementId) = act { it.select(event) }
+    override fun insertBar() = act { it.insertBar() }
+    override fun deleteBar() = act { it.deleteBar() }
+    override fun transpose(interval: Interval, diatonic: Boolean, changeKeys: Boolean) = act { it.transpose(interval, diatonic, changeKeys) }
+    fun copy() = act { it.copy() }
+    fun cut() = act { it.cut() }
+    fun paste(fit: Boolean) = act { it.paste(fit) }
+    fun repeatSelection() = act { it.repeatSelection() }
+    fun delete() = act { it.delete() }
+    fun swapVoices() = act { it.swapVoices() }
+    fun flip() = act { it.flip() }
+    fun resetLayout() = act { it.resetLayout() }
+    fun selectStaff() = act { it.selectStaff() }
 
     /** A touch on the staff is choosing where to put a note: sound the pitch it would be. */
     fun placing(position: Fraction, step: Int) {
