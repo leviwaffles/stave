@@ -1,0 +1,266 @@
+package com.stave.notation
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpRect
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
+import com.github.takahirom.roborazzi.captureRoboImage
+import com.stave.InMemorySettingsStore
+import com.stave.TestEnv
+import com.stave.data.audio.NotePreview
+import com.stave.data.notation.NotationRepository
+import com.stave.data.settings.AppSettings
+import com.stave.notation.engrave.PolygonItem
+import com.stave.notation.model.Chord
+import com.stave.notation.model.IdSource
+import com.stave.notation.model.KeySignature
+import com.stave.notation.model.Score
+import com.stave.notation.model.ScoreInfo
+import com.stave.notation.model.Scores
+import com.stave.ui.A11y
+import com.stave.ui.components.LocalHapticsEnabled
+import com.stave.ui.notation.NotationScreen
+import com.stave.ui.notation.NotationUi
+import com.stave.ui.notation.NotationViewModel
+import com.stave.ui.notation.editor.InputMode
+import com.stave.ui.theme.StaveTheme
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w411dp-h891dp-xxhdpi")
+class NotationEditorTest {
+    @get:Rule val compose = createComposeRule()
+    private val env = TestEnv()
+    private val repo = NotationRepository(env.context, env.files, env.scores)
+
+    /** View models live in a store that's cleared after each test, as an activity would, so nothing runs on into later tests. */
+    private val store = androidx.lifecycle.ViewModelStore()
+
+    @After fun tearDown() { store.clear(); env.close() }
+
+    private fun blank(key: KeySignature = KeySignature.C_MAJOR): Score = Scores.singleStaff(IdSource.counter(), ScoreInfo("Sketch"), key = key, measures = 4)
+
+    private fun open(score: Score = blank(), dark: Boolean = false): NotationViewModel {
+        val id = runBlocking { repo.create(score) }
+        val vm = androidx.lifecycle.ViewModelProvider.create(store, object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                NotationViewModel(id, env.scores, repo, NotePreview(), InMemorySettingsStore(AppSettings(haptics = false, notePreview = false))) as T
+        })[NotationViewModel::class.java]
+        compose.setContent { StaveTheme(darkTheme = dark) { CompositionLocalProvider(LocalHapticsEnabled provides false) { NotationScreen(vm, onBack = {}) } } }
+        poll { vm.ui.value !is NotationUi.Loading }
+        (vm.ui.value as? NotationUi.Failed)?.let { error(it.message) }
+        return vm
+    }
+
+    private fun NotationViewModel.ready() = ui.value as NotationUi.Ready
+    private fun NotationViewModel.names() = ready().score.parts[0].staves[0].measures.flatMap { it.voice(0).events }.filterIsInstance<Chord>().map { c -> c.sorted.joinToString("+") { it.pitch.toString() } }
+    private fun click(label: String) { compose.onNodeWithContentDescription(label).performClick(); compose.waitForIdle() }
+    private fun settle(vm: NotationViewModel, check: (NotationUi.Ready) -> Boolean) = poll { (vm.ui.value as? NotationUi.Ready)?.let(check) == true }
+
+    /** A screenshot once touch ripples have faded. */
+    private fun snap(path: String) {
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.waitForIdle()
+        // Tapped buttons can keep a faint pressed shade for a varying time; allow that much.
+        compose.onRoot().captureRoboImage(path, roborazziOptions = com.github.takahirom.roborazzi.RoborazziOptions(compareOptions = com.github.takahirom.roborazzi.RoborazziOptions.CompareOptions(changeThreshold = 0.01f)))
+    }
+
+    /** Waits for [done], letting the main looper and the compose clock run. */
+    private fun poll(timeoutMs: Long = 8_000, done: () -> Boolean) {
+        val until = System.currentTimeMillis() + timeoutMs
+        while (!done()) {
+            check(System.currentTimeMillis() < until) { "Timed out" }
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            compose.mainClock.advanceTimeBy(16)
+            Thread.sleep(10)
+        }
+        compose.waitForIdle()
+    }
+
+    @Test fun `composed scores open for reading, and Edit brings the deck`() {
+        val vm = open()
+        assertTrue(compose.onAllNodesCount(hasTestTag("deck")) == 0)
+        click("Edit")
+        settle(vm) { it.editing }
+        compose.onNodeWithTag("deck").assertExistsNow()
+        click("Done editing")
+        settle(vm) { !it.editing }
+    }
+
+    @Test fun `writing music from the deck, with undo, select mode and autosave`() {
+        val vm = open()
+        click("Edit")
+        settle(vm) { it.editing }
+        click("Eighth note")
+        listOf("C", "D", "E", "F").forEach(::click)
+        settle(vm) { it.score.parts[0].staves[0].measures[0].voice(0).events.count { e -> e is Chord } == 4 }
+        assertEquals(listOf("C5", "D5", "E5", "F5"), vm.names())
+        // Four eighths in the first half of a 4/4 bar beam together.
+        assertEquals(1, vm.ready().layout.items.count { it is PolygonItem })
+        click("Undo Enter note")
+        settle(vm) { it.editor.canRedo }
+        assertEquals(3, vm.names().size)
+        click("Redo Enter note")
+        settle(vm) { !it.editor.canRedo }
+
+        // Dotted quarter, then a sharp on it; chord mode stacks a third on top.
+        click("Quarter note"); click("Dot"); click("G"); click("Sharp")
+        click("Chord"); click("B"); click("Chord")
+        settle(vm) { vm.names().size == 5 }
+        assertEquals("G♯5+B5", vm.names().last())
+
+        val problems = A11y.problems(compose, compose.density.density)
+        assertTrue(problems.joinToString(), problems.isEmpty())
+        snap("src/test/goldens/notation/editor-note-input.png")
+
+        // Select mode: select the second note and make it a half note.
+        click("Note input")
+        settle(vm) { it.editor.mode == InputMode.SELECT }
+        val second = vm.ready().score.parts[0].staves[0].measures[0].voice(0).events.filterIsInstance<Chord>()[1]
+        vm.select(second.id, null)
+        compose.waitForIdle()
+        click("Half note")
+        // Overwrite: the half note (beats 1½–3½) replaces E, F and the start of the chord.
+        settle(vm) { vm.names().size == 2 }
+        assertEquals(listOf("C5", "D5"), vm.names())
+        assertEquals(com.stave.notation.model.DurationType.HALF, vm.ready().score.parts[0].staves[0].measures[0].voice(0).events.filterIsInstance<Chord>()[1].duration.type)
+        snap("src/test/goldens/notation/editor-select.png")
+
+        // Everything is on disk: a fresh open of the library entry sees the same music.
+        vm.flush()
+        val expected = vm.ready().score
+        val until = System.currentTimeMillis() + 5_000
+        var saved: Score? = null
+        while (System.currentTimeMillis() < until) {
+            saved = runBlocking { repo.open(env.scores.getScore(vm.scoreId)!!).history.score }
+            if (saved == expected) break
+            Thread.sleep(50)
+        }
+        assertEquals(expected, saved)
+    }
+
+    @Test fun `messages explain refusals`() {
+        val vm = open()
+        click("Edit")
+        settle(vm) { it.editing }
+        // Nothing entered yet, so the accidentals have nothing to act on and are off.
+        compose.onNodeWithContentDescription("Sharp").assertDisabledNow()
+        // A half-note triplet needs a whole bar; from beat 3 there's only half of one.
+        click("Half note"); click("C")
+        settle(vm) { vm.names().size == 1 }
+        click("Tuplet")
+        click("D")
+        poll { compose.onAllNodesCount(hasTextContaining("There isn't room")) > 0 }
+        assertEquals(1, vm.names().size)
+    }
+
+    // ---------------------------------------------------------------- the deck at every size
+
+    private fun deckGeometry(name: String, rows: Int, minCellWidth: Dp) {
+        open()
+        click("Edit")
+        compose.waitForIdle()
+        val root = compose.onRoot().getBoundsInRoot()
+        val deck = compose.onNodeWithTag("deck").getBoundsInRoot()
+        val screenH = root.bottom - root.top
+        assertTrue("deck ${deck.height} over 26% of $screenH", deck.height <= screenH * 0.26f)
+        val cells = cellsUnder("deck")
+        val byRow = cells.groupBy { it.top.value.toInt() }
+        assertEquals("rows (no wrapping)", rows, byRow.size)
+        byRow.values.forEach { row ->
+            val sorted = row.sortedBy { it.left }
+            sorted.zipWithNext { a, b -> assertTrue("cells overlap", a.right <= b.left + 0.5.dp) }
+            assertTrue("row runs off the screen", sorted.last().right <= root.right + 0.5.dp)
+            sorted.forEach { c ->
+                assertTrue("cell ${c.width} narrower than $minCellWidth", c.width >= minCellWidth - 0.5.dp)
+                assertTrue("cell ${c.height} shorter than 32dp", c.height >= 31.5.dp)
+            }
+        }
+        snap("src/test/goldens/notation/deck-$name.png")
+    }
+
+    private fun cellsUnder(tag: String): List<DpRect> =
+        compose.onAllNodesList(hasAnyAncestor(hasTestTag(tag)).and(hasContentDescription("", substring = true)))
+            .map { it.getBoundsInRoot() }
+
+    @Config(qualifiers = "w360dp-h740dp-xxhdpi")
+    @Test fun `deck at 360dp`() = deckGeometry("360", rows = 3, minCellWidth = 28.dp)
+
+    @Test fun `deck at 411dp`() = deckGeometry("411", rows = 3, minCellWidth = 32.dp)
+
+    @Config(qualifiers = "w600dp-h960dp-xhdpi")
+    @Test fun `deck at 600dp`() = deckGeometry("600", rows = 3, minCellWidth = 32.dp)
+
+    @Config(qualifiers = "w840dp-h1100dp-xhdpi")
+    @Test fun `deck at 840dp merges rows`() = deckGeometry("840", rows = 2, minCellWidth = 32.dp)
+
+    @Config(qualifiers = "w411dp-h560dp-xxhdpi")
+    @Test fun `deck on a short screen`() = deckGeometry("short", rows = 3, minCellWidth = 32.dp)
+
+    @Config(qualifiers = "w891dp-h411dp-land-xxhdpi")
+    @Test fun `landscape puts keys along the bottom and tools in a rail`() {
+        open()
+        click("Edit")
+        compose.waitForIdle()
+        val strip = compose.onNodeWithTag("deck-strip").getBoundsInRoot()
+        assertEquals(44f, strip.height.value, 0.6f)
+        val keys = cellsUnder("deck-strip")
+        assertEquals(12, keys.size)
+        assertEquals(1, keys.map { it.top.value.toInt() }.distinct().size)
+        val rail = cellsUnder("deck-rail")
+        assertEquals(23, rail.size)
+        rail.forEach { assertTrue("rail cell ${it.height}", it.height >= 28.dp) }
+        snap("src/test/goldens/notation/deck-landscape.png")
+    }
+
+    @Test fun `dark theme`() {
+        val vm = open(blank(KeySignature(-3)), dark = true)
+        click("Edit")
+        settle(vm) { it.editing }
+        click("E flat"); click("G"); click("B flat")
+        settle(vm) { vm.names().size == 3 }
+        snap("src/test/goldens/notation/editor-dark.png")
+    }
+
+    // ---------------------------------------------------------------- small helpers
+
+    private fun androidx.compose.ui.test.junit4.ComposeTestRule.onAllNodesCount(m: androidx.compose.ui.test.SemanticsMatcher) =
+        onAllNodes(m).fetchSemanticsNodes().size
+
+    private fun androidx.compose.ui.test.junit4.ComposeTestRule.onAllNodesList(m: androidx.compose.ui.test.SemanticsMatcher): List<SemanticsNodeInteraction> =
+        onAllNodes(m).fetchSemanticsNodes().indices.map { onAllNodes(m)[it] }
+
+    private fun hasTextContaining(s: String) = androidx.compose.ui.test.hasText(s, substring = true)
+
+    private fun SemanticsNodeInteraction.assertExistsNow() { fetchSemanticsNode() }
+
+    private fun SemanticsNodeInteraction.assertDisabledNow() {
+        val node = fetchSemanticsNode()
+        assertTrue("expected disabled", node.config.getOrNull(SemanticsProperties.Disabled) != null)
+    }
+}

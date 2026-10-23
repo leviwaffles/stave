@@ -1,66 +1,274 @@
 package com.stave.ui.notation
 
+import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.stave.data.audio.NotePreview
 import com.stave.data.notation.NotationRepository
+import com.stave.data.settings.SettingsStore
 import com.stave.domain.repository.ScoreRepository
 import com.stave.notation.engrave.StaffLayout
 import com.stave.notation.engrave.SystemLayout
+import com.stave.notation.model.Command
+import com.stave.notation.model.DocumentStore
+import com.stave.notation.model.DurationType
+import com.stave.notation.model.ElementId
+import com.stave.notation.model.Fraction
+import com.stave.notation.model.GraceType
+import com.stave.notation.model.JournalEntry
 import com.stave.notation.model.NewerFormatException
+import com.stave.notation.model.Pitch
 import com.stave.notation.model.Score
+import com.stave.notation.model.TupletSpec
+import com.stave.ui.notation.editor.EditListener
+import com.stave.ui.notation.editor.EditorSession
+import com.stave.ui.notation.editor.EditorState
+import com.stave.ui.notation.editor.Effect
+import com.stave.ui.notation.editor.InputMode
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.stave.domain.model.Score as LibraryScore
 
 sealed interface NotationUi {
     data object Loading : NotationUi
-    data class Ready(val title: String, val score: Score, val layout: SystemLayout) : NotationUi
+    data class Ready(
+        val title: String,
+        val score: Score,
+        val layout: SystemLayout,
+        val editor: EditorState,
+        /** Edit shows the Input Deck; Read is the score alone. */
+        val editing: Boolean,
+    ) : NotationUi
     data class Failed(val message: String) : NotationUi
 }
 
-/** A composed score opened for reading. Layout runs off the main thread. */
+/**
+ * A composed score, for reading and editing. Every edit is written to the score's journal as it
+ * happens (so nothing is lost if the app is killed), with a full snapshot every so often, when
+ * editing pauses, and on leaving. Layout runs off the main thread.
+ */
 @HiltViewModel(assistedFactory = NotationViewModel.Factory::class)
 class NotationViewModel @AssistedInject constructor(
     @Assisted val scoreId: Long,
     private val scores: ScoreRepository,
     private val notation: NotationRepository,
-) : ViewModel() {
+    private val preview: NotePreview,
+    settings: SettingsStore,
+) : ViewModel(), EditListener, DeckActions {
     @AssistedFactory
     interface Factory { fun create(scoreId: Long): NotationViewModel }
 
     private val _ui = MutableStateFlow<NotationUi>(NotationUi.Loading)
     val ui: StateFlow<NotationUi> = _ui.asStateFlow()
 
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /** Short explanations when an action can't be done ("There isn't room for that tuplet…"). */
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private var entry: LibraryScore? = null
+    private var store: DocumentStore? = null
+    private var session: EditorSession? = null
+    private var title = ""
+    private var editing = false
+    private var soundOn = true
+    private var previewOpen = false
+    private var edited = false
+
+    // Saving: journal lines and snapshots are written in order by one worker.
+    private val saves = Channel<() -> Unit>(Channel.UNLIMITED)
+    private var nextSeq = 1L
+    private var sinceSnapshot = 0
+    private var idleSave: Job? = null
+
+    private val engraver = StaffLayout()
+    private var layoutJob: Job? = null
+    private var laidOut: Pair<Score, SystemLayout>? = null
+
     init {
+        viewModelScope.launch(Dispatchers.IO) { for (save in saves) runCatching { save() }.onFailure { Log.w(TAG, "save failed", it) } }
         viewModelScope.launch {
-            val entry = scores.getScore(scoreId)
-            if (entry == null) {
+            settings.settings.collect { s ->
+                soundOn = s.notePreview
+                preview.a4 = s.a4.toFloat()
+                syncPreview()
+            }
+        }
+        viewModelScope.launch {
+            val e = scores.getScore(scoreId)
+            if (e == null) {
                 _ui.value = NotationUi.Failed("This score is no longer in your library.")
                 return@launch
             }
-            _ui.value = runCatching {
-                val opened = notation.open(entry)
-                val score = opened.history.score
-                val layout = withContext(Dispatchers.Default) { StaffLayout().layout(score) }
+            entry = e
+            title = e.title
+            runCatching {
+                val opened = notation.open(e)
+                store = notation.storeFor(e)
+                nextSeq = opened.nextSeq
+                session = EditorSession(opened.history, NotationRepository.ids, this@NotationViewModel)
                 // Restored from a backup, a score arrives without its thumbnail: draw one.
-                if (entry.thumbnailPath == null) runCatching { notation.refreshThumbnail(entry, score) }
-                NotationUi.Ready(entry.title, score, layout)
-            }.getOrElse { e ->
-                NotationUi.Failed(
-                    when (e) {
+                if (e.thumbnailPath == null) runCatching { notation.refreshThumbnail(e, opened.history.score) }
+                publish()
+            }.onFailure { err ->
+                _ui.value = NotationUi.Failed(
+                    when (err) {
                         is NewerFormatException -> "This score was saved by a newer version of Stave. Update the app to open it."
-                        else -> "This score couldn't be opened: ${e.message ?: "unknown error"}"
+                        else -> "This score couldn't be opened: ${err.message ?: "unknown error"}"
                     },
                 )
             }
             scores.markOpened(scoreId)
         }
+    }
+
+    // ================================================================ screen actions
+
+    fun setEditing(on: Boolean) {
+        if (editing == on) return
+        editing = on
+        if (!on) session?.setMode(InputMode.NOTE)
+        syncPreview()
+        publish()
+    }
+
+    fun setMode(m: InputMode) = act { it.setMode(m) }
+    fun toggleEntryMode() = act { it.toggleEntryMode() }
+    override fun setDuration(t: DurationType) = act { it.setDuration(t) }
+    override fun toggleDots(n: Int) = act { it.toggleDots(n) }
+    override fun cycleTuplet() = act { it.cycleTuplet() }
+    override fun setTuplet(spec: TupletSpec?) = act { it.setTuplet(spec) }
+    override fun toggleChord() = act { it.toggleChord() }
+    override fun toggleGrace(type: GraceType) = act { it.toggleGrace(type) }
+    override fun pitch(pitchClass: Int) = act { it.pitch(pitchClass) }
+    override fun rest() = act { it.rest() }
+    override fun octave(direction: Int) = act { it.octave(direction) }
+    override fun respell() = act { it.respell() }
+    override fun accidental(alter: Int) = act { it.accidental(alter) }
+    override fun tie() = act { it.tie() }
+    override fun slur() = act { it.slur() }
+    fun undo() = act { it.undo() }
+    fun redo() = act { it.redo() }
+    fun enterAt(position: Fraction, step: Int) = act { it.enterAt(position, step) }
+    fun moveCursor(position: Fraction) = act { it.moveCursor(position) }
+    fun select(event: ElementId, note: ElementId?) = act { it.select(event, note) }
+    fun extendSelection(event: ElementId) = act { it.extendSelection(event) }
+    fun selectMeasure(measure: Int) = act { it.selectMeasure(measure) }
+    fun clearSelection() = act { it.clearSelection() }
+    fun selectNear(event: ElementId, step: Int) = act { it.selectNear(event, step) }
+    fun beginDrag(event: ElementId): Boolean = session?.beginDrag(event) ?: false
+    fun dragTo(steps: Int) = act { it.dragTo(steps) }
+    fun endDrag() { session?.endDrag() }
+
+    /** A touch on the staff is choosing where to put a note: sound the pitch it would be. */
+    fun placing(position: Fraction, step: Int) {
+        val p = session?.pitchAt(position, step) ?: return
+        audition(listOf(p.midi))
+    }
+
+    /** Plays notes without changing anything (a preview while touching the staff). */
+    fun audition(midis: List<Int>) { if (soundOn && editing) preview.play(midis) }
+
+    /** The screen is going to the background: make sure everything is on disk. */
+    fun flush() = snapshotNow()
+
+    private inline fun act(block: (EditorSession) -> Effect) {
+        val s = session ?: return
+        val started = SystemClock.uptimeMillis()
+        val effect = block(s)
+        lastEditMs = SystemClock.uptimeMillis() - started
+        if (effect.sound.isNotEmpty() && soundOn) preview.play(effect.sound)
+        effect.message?.let { _messages.tryEmit(it) }
+        publish(started)
+    }
+
+    // ================================================================ state
+
+    private var lastEditMs = 0L
+
+    private fun publish(started: Long = 0) {
+        val s = session ?: return
+        val score = s.score
+        val editor = s.state
+        val cached = laidOut
+        if (cached != null && cached.first === score) {
+            _ui.value = NotationUi.Ready(title, score, cached.second, editor, editing)
+            return
+        }
+        // The buttons answer at once; the music follows when its layout is ready (a few ms).
+        (_ui.value as? NotationUi.Ready)?.let { _ui.value = it.copy(editor = editor, editing = editing) }
+        layoutJob?.cancel()
+        layoutJob = viewModelScope.launch {
+            var layoutMs = 0L
+            val layout = withContext(Dispatchers.Default) { val t = SystemClock.uptimeMillis(); engraver.layout(score).also { layoutMs = SystemClock.uptimeMillis() - t } }
+            laidOut = score to layout
+            _ui.value = NotationUi.Ready(title, score, layout, s.state, editing)
+            if (started > 0) Log.d(TAG, "edit to layout: ${SystemClock.uptimeMillis() - started} ms (edit $lastEditMs, layout $layoutMs)")
+        }
+    }
+
+    private fun syncPreview() {
+        val want = editing && soundOn
+        if (want && !previewOpen) { preview.open(); previewOpen = true }
+        if (!want && previewOpen) { preview.close(); previewOpen = false }
+    }
+
+    // ================================================================ saving (EditListener)
+
+    override fun onCommand(command: Command, key: String?, at: Long) {
+        val st = store ?: return
+        val entryLine = JournalEntry(nextSeq++, "do", command, key, at)
+        saves.trySend { st.append(entryLine) }
+        edited = true
+        if (++sinceSnapshot >= SNAPSHOT_EVERY) snapshotNow() else snapshotWhenIdle()
+    }
+
+    // Undo and redo can step back past the last snapshot, which the journal can't express, so
+    // they save a snapshot straight away.
+    override fun onUndo() { nextSeq++; edited = true; snapshotNow() }
+    override fun onRedo() { nextSeq++; edited = true; snapshotNow() }
+
+    private fun snapshotWhenIdle() {
+        idleSave?.cancel()
+        idleSave = viewModelScope.launch { delay(IDLE_SNAPSHOT_MS); snapshotNow() }
+    }
+
+    private fun snapshotNow() {
+        val st = store ?: return
+        val score = session?.score ?: return
+        val seq = nextSeq - 1
+        idleSave?.cancel()
+        sinceSnapshot = 0
+        saves.trySend { st.snapshot(score, seq) }
+    }
+
+    override fun onCleared() {
+        if (previewOpen) { preview.close(); previewOpen = false }
+        val e = entry; val st = store; val score = session?.score
+        if (e != null && st != null && score != null) {
+            // Pending journal lines are already on their way; the final snapshot supersedes them.
+            notation.saveOnLeave(e, st, score, nextSeq - 1, edited)
+        }
+        saves.close()
+    }
+
+    private companion object {
+        const val TAG = "StaveEditor"
+        const val SNAPSHOT_EVERY = 25
+        const val IDLE_SNAPSHOT_MS = 4_000L
     }
 }

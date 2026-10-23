@@ -1,0 +1,271 @@
+package com.stave.notation
+
+import com.stave.notation.model.Chord
+import com.stave.notation.model.Command
+import com.stave.notation.model.DurationType
+import com.stave.notation.model.EntryMode
+import com.stave.notation.model.Event
+import com.stave.notation.model.Fraction
+import com.stave.notation.model.GraceType
+import com.stave.notation.model.History
+import com.stave.notation.model.IdSource
+import com.stave.notation.model.KeySignature
+import com.stave.notation.model.Rest
+import com.stave.notation.model.Score
+import com.stave.notation.model.ScoreInfo
+import com.stave.notation.model.Scores
+import com.stave.notation.model.Slur
+import com.stave.notation.model.Tie
+import com.stave.ui.notation.editor.EditListener
+import com.stave.ui.notation.editor.EditorSession
+import com.stave.ui.notation.editor.InputMode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EditorSessionTest {
+    private val C = 0; private val D = 2; private val E = 4; private val F = 5; private val G = 7; private val A = 9
+
+    private class Log : EditListener {
+        val ops = ArrayList<String>()
+        override fun onCommand(command: Command, key: String?, at: Long) { ops += command.label }
+        override fun onUndo() { ops += "undo" }
+        override fun onRedo() { ops += "redo" }
+    }
+
+    private var now = 0L
+    private val log = Log()
+
+    private fun session(key: KeySignature = KeySignature.C_MAJOR, measures: Int = 2): EditorSession {
+        val ids = IdSource.counter()
+        val score = Scores.singleStaff(ids, ScoreInfo("T"), key = key, measures = measures)
+        // Time moves on between presses so separate actions don't merge into one undo step.
+        return EditorSession(History(score), IdSource.counter(100_000), log) { now += 10_000; now }
+    }
+
+    private fun Score.events(measure: Int): List<Event> = parts[0].staves[0].measures[measure].voice(0).events
+    private fun Score.chords(measure: Int) = events(measure).filterIsInstance<Chord>()
+    private fun Score.names(measure: Int) = chords(measure).map { c -> c.sorted.joinToString("+") { it.pitch.toString() } }
+
+    @Test fun `step entry uses the nearest octave and moves the cursor`() {
+        val s = session()
+        // Treble clef starts from the middle line, B4: C is a step up.
+        listOf(C, D, E, G).forEach { s.pitch(it) }
+        assertEquals(listOf("C5", "D5", "E5", "G5"), s.score.names(0))
+        assertEquals(Fraction.ONE, s.state.cursor.at)
+        // From G5, C is a fourth up and a fifth down: up wins.
+        s.pitch(C)
+        assertEquals("C6", s.score.names(1)[0])
+        // From C6, G is a fourth down.
+        s.pitch(G)
+        assertEquals("G5", s.score.names(1)[1])
+    }
+
+    @Test fun `a note over the bar line becomes tied notes and the rest is padded by the beat`() {
+        val s = session()
+        s.setDuration(DurationType.HALF)
+        s.toggleDots(1)
+        s.pitch(A) // dotted half: beats 1-3
+        s.toggleDots(1)
+        s.pitch(G) // half from beat 4: crosses the bar
+        val score = s.score
+        assertEquals(2, score.chords(0).size)
+        assertEquals(DurationType.QUARTER, score.chords(0)[1].duration.type)
+        assertEquals(DurationType.QUARTER, score.chords(1)[0].duration.type)
+        val tie = score.spanners.filterIsInstance<Tie>().single()
+        assertEquals(score.chords(0)[1].notes[0].id, tie.from)
+        // The rest of bar 2: a quarter rest then a half rest (beat 2, then beats 3-4).
+        assertEquals(listOf(DurationType.QUARTER, DurationType.QUARTER, DurationType.HALF), score.events(1).map { it.duration.type })
+        // Octave up moves both halves of the tied note.
+        s.octave(1)
+        assertEquals(listOf("A4", "G5"), s.score.names(0))
+        assertEquals("G5", s.score.names(1)[0])
+    }
+
+    @Test fun `chord mode stacks notes without moving on`() {
+        val s = session()
+        s.pitch(C)
+        s.toggleChord()
+        s.pitch(E)
+        s.pitch(G)
+        s.toggleChord()
+        assertEquals(listOf("C5+E5+G5"), s.score.names(0))
+        assertEquals(Fraction.of(1, 4), s.state.cursor.at)
+    }
+
+    @Test fun `rests, dots and the dotted rhythm`() {
+        val s = session()
+        s.rest()
+        s.toggleDots(1)
+        s.pitch(C)
+        s.toggleDots(1)
+        s.setDuration(DurationType.EIGHTH)
+        s.pitch(D)
+        val e = s.score.events(0)
+        assertTrue(e[0] is Rest)
+        assertEquals(1, e[1].duration.dots)
+        assertEquals(DurationType.EIGHTH, e[2].duration.type)
+        assertEquals(Fraction.of(3, 4), s.state.cursor.at)
+    }
+
+    @Test fun `an armed triplet takes three notes in the time of two`() {
+        val s = session()
+        s.setDuration(DurationType.EIGHTH)
+        s.cycleTuplet()
+        assertEquals(3, s.state.tuplet?.actual)
+        s.pitch(C)
+        assertNull("one-shot: the tuplet is disarmed once started", s.state.tuplet)
+        s.pitch(D)
+        s.pitch(E)
+        assertEquals(Fraction.of(1, 4), s.state.cursor.at)
+        val chords = s.score.chords(0)
+        assertEquals(3, chords.count { it.duration.tuplet?.actual == 3 })
+        // The cycle: 3, 5, 6, 7, off.
+        repeat(4) { s.cycleTuplet() }
+        assertEquals(7, s.state.tuplet?.actual)
+        s.cycleTuplet()
+        assertNull(s.state.tuplet)
+    }
+
+    @Test fun `accidentals, respelling and octave apply to the last note`() {
+        val s = session()
+        s.pitch(F)
+        s.accidental(1)
+        assertEquals("F♯5", s.score.names(0)[0])
+        s.respell()
+        assertEquals("G♭5", s.score.names(0)[0])
+        s.octave(-1)
+        assertEquals("G♭4", s.score.names(0)[0])
+        // With nothing entered, Oct− moves the next note's octave.
+        val t = session()
+        t.octave(-1)
+        t.pitch(C)
+        assertEquals("C4", t.score.names(0)[0])
+    }
+
+    @Test fun `tie repeats the note tied, and slur joins its first and last notes`() {
+        val s = session()
+        s.pitch(G)
+        s.tie()
+        assertEquals(listOf("G4", "G4"), s.score.names(0))
+        assertEquals(1, s.score.spanners.filterIsInstance<Tie>().size)
+        s.pitch(C)
+        s.slur()
+        assertTrue(s.state.slurring)
+        s.pitch(D)
+        s.slur()
+        val slur = s.score.spanners.filterIsInstance<Slur>().single()
+        val chords = s.score.chords(0)
+        assertEquals(chords[2].id, slur.from)
+        assertEquals(chords[3].id, slur.to)
+    }
+
+    @Test fun `undo and redo, and every change reaches the listener`() {
+        val s = session()
+        s.pitch(C)
+        s.pitch(D)
+        s.undo()
+        assertEquals(listOf("C5"), s.score.names(0))
+        assertTrue(s.state.canRedo)
+        s.redo()
+        assertEquals(listOf("C5", "D5"), s.score.names(0))
+        assertEquals(listOf("Enter note", "Enter note", "undo", "redo"), log.ops)
+    }
+
+    @Test fun `in select mode the same buttons change the selection`() {
+        val s = session()
+        listOf(C, D, E, F).forEach { s.pitch(it) }
+        val second = s.score.chords(0)[1]
+        s.select(second.id)
+        assertEquals(InputMode.SELECT, s.state.mode)
+        assertEquals(setOf(second.id, second.notes[0].id), s.state.highlighted)
+        s.pitch(A) // repitch the selected event
+        assertEquals("A4", s.score.names(0)[1])
+        s.setDuration(DurationType.HALF) // the next note is overwritten
+        assertEquals(listOf("C5", "A4", "F5"), s.score.names(0))
+        s.rest()
+        assertTrue(s.score.events(0)[1] is Rest)
+        // Range and slur.
+        val first = s.score.chords(0)[0]
+        val last = s.score.chords(0).last()
+        s.select(first.id)
+        s.extendSelection(last.id)
+        assertEquals(3, s.state.selection!!.events.size)
+        s.slur()
+        assertNotNull(s.score.spanners.filterIsInstance<Slur>().singleOrNull())
+        // Back to note input: the cursor goes to the selection.
+        s.setMode(InputMode.NOTE)
+        assertEquals(Fraction.ZERO, s.state.cursor.at)
+    }
+
+    @Test fun `insert mode pushes the music along`() {
+        val s = session()
+        listOf(C, D, E, F).forEach { s.pitch(it) }
+        s.moveCursor(Fraction.ZERO)
+        s.toggleEntryMode()
+        assertEquals(EntryMode.INSERT, s.state.entryMode)
+        s.pitch(G)
+        assertEquals(listOf("G4", "C5", "D5", "E5"), s.score.names(0)) // nothing before the cursor: G nearest the middle line
+        assertEquals(listOf("F5"), s.score.names(1))
+    }
+
+    @Test fun `grace notes attach to the last note, and staff taps enter at the touched line`() {
+        val s = session(key = KeySignature(2))
+        s.pitch(D)
+        s.toggleGrace(GraceType.ACCIACCATURA)
+        s.pitch(E)
+        val events = s.score.events(0)
+        assertTrue(events[0] is Chord && (events[0] as Chord).grace == GraceType.ACCIACCATURA)
+        assertNull(s.state.grace)
+        // Staff step 1 in treble is F4, which D major sharpens.
+        s.enterAt(Fraction.of(1, 2), 1)
+        assertEquals("F♯4", s.score.names(0).last())
+    }
+
+    @Test fun `dragging a note moves it by step in the key, as one undo step`() {
+        val s = session(key = KeySignature(-1))
+        s.pitch(A)
+        val note = s.score.chords(0)[0].notes[0]
+        s.select(s.score.chords(0)[0].id, note.id)
+        s.dragPitch(note.id, note.pitch, 1, dragId = 7)
+        s.dragPitch(note.id, note.pitch, 2, dragId = 7)
+        assertEquals("C5", s.score.names(0)[0]) // A4 → B♭4 → C5 in F major
+        s.dragPitch(note.id, note.pitch, 1, dragId = 7)
+        assertEquals("B♭4", s.score.names(0)[0])
+        s.undo()
+        assertEquals("A4", s.score.names(0)[0])
+    }
+
+    @Test fun `refusals come back as messages and change nothing`() {
+        val s = session()
+        val before = s.score
+        val effect = s.respell()
+        assertNotNull(effect.message)
+        assertEquals(before, s.score)
+        s.setDuration(DurationType.HALF)
+        s.moveCursor(Fraction.of(3, 4))
+        s.cycleTuplet() // a half-note triplet needs a whole bar's room
+        val refused = s.pitch(C)
+        assertEquals("There isn't room for that tuplet before the bar line", refused.message)
+        assertEquals(before, s.score)
+    }
+
+    @Test fun `undo puts the cursor back, and the octave follows the note before it`() {
+        val s = session()
+        listOf(A, A, A).forEach { s.pitch(it) } // A4, A4, A4 from B4
+        s.octave(1)
+        s.octave(1) // last A is now A6
+        s.pitch(C) // C nearest A6: C7
+        assertEquals("C7", s.score.names(0).last())
+        repeat(3) { s.undo() } // the C, and both octave moves (two separate steps)
+        assertEquals(Fraction.of(3, 4), s.state.cursor.at)
+        assertEquals(listOf("A4", "A4", "A4"), s.score.names(0))
+        s.pitch(C) // the reference is the A4 before the cursor again
+        assertEquals("C5", s.score.names(0).last())
+        s.undo()
+        s.redo()
+        assertEquals(Fraction.ONE, s.state.cursor.at)
+    }
+}

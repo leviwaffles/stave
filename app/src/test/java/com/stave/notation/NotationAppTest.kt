@@ -196,9 +196,9 @@ class NotationAppTest {
 
     @Test fun `the viewer shows the score, is accessible, and says when a score is gone`() {
         val id = runBlocking { repo.create(Samples.odeToJoy(IdSource.counter())) }
-        val vm = NotationViewModel(id, env.scores, repo)
+        val vm = NotationViewModel(id, env.scores, repo, com.stave.data.audio.NotePreview(), com.stave.InMemorySettingsStore(com.stave.data.settings.AppSettings(haptics = false, notePreview = false)))
         compose.setContent { StaveTheme(darkTheme = false) { CompositionLocalProvider(LocalHapticsEnabled provides false) { NotationScreen(vm, onBack = {}) } } }
-        compose.waitUntil(10_000) { vm.ui.value is NotationUi.Ready }
+        waitFor { vm.ui.value as? NotationUi.Ready }
         compose.waitForIdle()
         compose.onNodeWithContentDescription("Measure 1, beat 1, quarter note, F sharp 4").fetchSemanticsNode()
         assertTrue(compose.onAllNodesWithText("Ode to Joy").fetchSemanticsNodes().isNotEmpty())
@@ -207,7 +207,7 @@ class NotationAppTest {
         compose.onRoot().captureRoboImage("src/test/goldens/notation/viewer-read.png")
         runBlocking { assertNotNull(env.scores.getScore(id)!!.lastOpened) }
 
-        val missing = NotationViewModel(9_999, env.scores, repo)
+        val missing = NotationViewModel(9_999, env.scores, repo, com.stave.data.audio.NotePreview(), com.stave.InMemorySettingsStore())
         runBlocking { waitFor { (missing.ui.value as? NotationUi.Failed)?.message } }
     }
 

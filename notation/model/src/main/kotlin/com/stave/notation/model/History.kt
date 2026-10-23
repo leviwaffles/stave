@@ -27,7 +27,7 @@ class History(initial: Score, private val coalesceWindowMs: Long = 1_500) {
         val before = score
         val after = command.apply(before)
         val top = done.lastOrNull()
-        if (coalesceKey != null && top != null && top.key == coalesceKey && now - top.at <= coalesceWindowMs) {
+        if (coalesceKey != null && top != null && top.key == coalesceKey && (coalesceKey.startsWith("+") || now - top.at <= coalesceWindowMs)) {
             top.after = after
             top.at = now
         } else {

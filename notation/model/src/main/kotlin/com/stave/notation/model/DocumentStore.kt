@@ -175,10 +175,8 @@ class DocumentStore(val dir: File) {
     private fun writeSnapshot(score: Score, seq: Long) {
         val tmp = File(dir, "$SNAPSHOT.tmp")
         tmp.writeText(NotationJson.encodeToString(Snapshot.serializer(), Snapshot(NotationDocument.CURRENT_SCHEMA, seq, score)))
-        if (!tmp.renameTo(snapshotFile)) {
-            snapshotFile.delete()
-            check(tmp.renameTo(snapshotFile)) { "Couldn't save the score" }
-        }
+        // Replace in one step, so a reader never finds the score missing.
+        java.nio.file.Files.move(tmp.toPath(), snapshotFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
     }
 
     private fun readSnapshot(): Pair<Score, Long> {

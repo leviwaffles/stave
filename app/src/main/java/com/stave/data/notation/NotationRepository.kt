@@ -20,6 +20,7 @@ import com.stave.notation.model.SetScoreInfo
 import com.stave.notation.render.SystemPainter
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
@@ -37,6 +38,21 @@ class NotationRepository @Inject constructor(
     private val scores: ScoreRepository,
 ) {
     private val painter by lazy { SystemPainter(context) }
+
+    /** Outlives the editor screen, so leaving it still finishes saving and redraws the thumbnail. */
+    private val background = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * The editor is closing: write a full snapshot of [score] (covering the journal up to [seq])
+     * and, if it was edited, a fresh thumbnail.
+     */
+    fun saveOnLeave(entry: LibraryScore, store: DocumentStore, score: Score, seq: Long, edited: Boolean, after: suspend () -> Unit = {}) {
+        background.launch {
+            runCatching { store.snapshot(score, seq) }
+            if (edited) runCatching { refreshThumbnail(entry, score) }
+            after()
+        }
+    }
 
     /** Creates a library score for [score] and returns its library id. */
     suspend fun create(score: Score): Long = withContext(Dispatchers.IO) {
@@ -90,7 +106,9 @@ class NotationRepository @Inject constructor(
     suspend fun refreshThumbnail(entry: LibraryScore, score: Score) = withContext(Dispatchers.IO) {
         val dir = storeFor(entry).dir
         val thumb = thumbnail(dir, score)
-        scores.updateScore(entry.copy(thumbnailPath = thumb.path, filePaths = listOf(File(dir, DocumentStore.SNAPSHOT).path)))
+        // Re-read the entry: its title or folders may have changed while the editor was open.
+        val current = scores.getScore(entry.id) ?: entry
+        scores.updateScore(current.copy(thumbnailPath = thumb.path, filePaths = listOf(File(dir, DocumentStore.SNAPSHOT).path)))
     }
 
     /**
