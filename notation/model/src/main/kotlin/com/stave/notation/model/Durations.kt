@@ -133,7 +133,9 @@ object DurationMath {
         while (pos < end) {
             val span = if (pos in beats) beatSpan(pos, end, beats, bar, time) else null
             val take = span ?: (minOf(beats.first { it > pos }, end) - pos)
-            out += decompose(take, allowDots = time.isCompound || span == null)
+            // Dots are fine within a beat, and for a rest that is exactly one (dotted) beat, as in 2+2+3/8.
+            val oneBeat = take == beats.first { it > pos } - pos
+            out += decompose(take, allowDots = time.isCompound || span == null || oneBeat)
             pos += take
         }
         return out

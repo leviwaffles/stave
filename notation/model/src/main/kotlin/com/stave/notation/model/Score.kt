@@ -28,6 +28,10 @@ fun interface IdSource {
 @Serializable
 enum class StemDirection { AUTO, UP, DOWN }
 
+/** Grace notes: slashed (acciaccatura), unslashed (appoggiatura), or after the main note. */
+@Serializable
+enum class GraceType { ACCIACCATURA, APPOGGIATURA, AFTER }
+
 /** One notehead in a chord. Ties and slurs refer to notes by [id]. */
 @Serializable
 data class Note(
@@ -42,6 +46,10 @@ data class Note(
 sealed interface Event {
     val id: ElementId
     val duration: Duration
+
+    /** Time this takes in the bar: none for grace notes. */
+    val timeLength: Fraction get() = if (this is Chord && grace != null) Fraction.ZERO else duration.length
+    val isGrace: Boolean get() = this is Chord && grace != null
 }
 
 @Serializable
@@ -51,6 +59,8 @@ data class Chord(
     override val duration: Duration,
     val notes: List<Note>,
     val stem: StemDirection = StemDirection.AUTO,
+    /** Set for grace notes, which take no time in the bar. */
+    val grace: GraceType? = null,
 ) : Event {
     init { require(notes.isNotEmpty()) { "A chord needs at least one note" } }
     /** Notes from lowest to highest. */
@@ -69,12 +79,12 @@ data class Rest(
 /** One of up to four voices in a staff's measure: events back to back from the start of the bar. */
 @Serializable
 data class Voice(val events: List<Event> = emptyList()) {
-    val length: Fraction get() = events.map { it.duration.length }.sum()
+    val length: Fraction get() = events.map { it.timeLength }.sum()
 
-    /** Each event with its start position in the bar. */
+    /** Each event with its start position in the bar (grace notes share the position of the note they lead into). */
     fun timed(): List<Pair<Fraction, Event>> {
         var pos = Fraction.ZERO
-        return events.map { e -> (pos to e).also { pos += e.duration.length } }
+        return events.map { e -> (pos to e).also { pos += e.timeLength } }
     }
 }
 
@@ -159,6 +169,11 @@ sealed interface Spanner { val id: ElementId }
 @Serializable
 @SerialName("tie")
 data class Tie(override val id: ElementId, val from: ElementId, val to: ElementId) : Spanner
+
+/** A slur from one chord to another (by event id). */
+@Serializable
+@SerialName("slur")
+data class Slur(override val id: ElementId, val from: ElementId, val to: ElementId) : Spanner
 
 /**
  * The whole score. [measures] is the shared timeline (meter, key, tempo) that every staff of
