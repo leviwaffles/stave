@@ -208,6 +208,14 @@ fun SettingsScreen(viewModel: SettingsViewModel, bottomInset: Dp, onOpenCaptureS
             ) { on -> haptics.toggle(on); viewModel.update { it.copy(trackPractice = on) } }
         }
 
+        Section("Writing music") {
+            SwitchRow(
+                title = "Play notes as you write",
+                subtitle = "Each note you enter sounds briefly, so you can hear it's the one you meant.",
+                checked = s.notePreview,
+            ) { on -> haptics.toggle(on); viewModel.update { it.copy(notePreview = on) } }
+        }
+
         Section("Backup & storage") {
             BackupSection(s, viewModel, onOpenStorage)
         }
@@ -230,6 +238,8 @@ fun SettingsScreen(viewModel: SettingsViewModel, bottomInset: Dp, onOpenCaptureS
             Text("Your music, markings and recordings stay on this phone. Nothing is uploaded unless you share or back up to a cloud folder yourself.", style = SubtleText)
             Spacer(Modifier.height(8.dp))
             Text("Set in IBM Plex Mono, licensed under the SIL Open Font License 1.1.", style = SubtleText)
+            Spacer(Modifier.height(8.dp))
+            Text("Music symbols from Bravura by Steinberg Media Technologies, licensed under the SIL Open Font License 1.1.", style = SubtleText)
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = { viewModel.update { it.copy(welcomeSeen = false) } }, contentPadding = PaddingValues(0.dp)) { Text("Show the welcome again") }
         }

@@ -55,6 +55,8 @@ data class AppSettings(
     val trackPractice: Boolean = true,
     /** Bumped when page reading improves, so pages read by an older version are read again. */
     val pageTextVersion: Int = 0,
+    /** Notes sound briefly as they are entered in the notation editor. */
+    val notePreview: Boolean = true,
 )
 
 interface SettingsStore {
@@ -98,6 +100,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext context: Contex
         val autoCropPhotos = booleanPreferencesKey("auto_crop_photos")
         val trackPractice = booleanPreferencesKey("track_practice")
         val pageTextVersion = intPreferencesKey("page_text_version")
+        val notePreview = booleanPreferencesKey("note_preview")
     }
 
     override val settings: Flow<AppSettings> = store.data.map(::read).distinctUntilChanged()
@@ -142,6 +145,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext context: Contex
             autoCropPhotos = p[Keys.autoCropPhotos] ?: d.autoCropPhotos,
             trackPractice = p[Keys.trackPractice] ?: d.trackPractice,
             pageTextVersion = p[Keys.pageTextVersion] ?: d.pageTextVersion,
+            notePreview = p[Keys.notePreview] ?: d.notePreview,
         )
     }
 
@@ -176,6 +180,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext context: Contex
         p[Keys.autoCropPhotos] = s.autoCropPhotos
         p[Keys.trackPractice] = s.trackPractice
         p[Keys.pageTextVersion] = s.pageTextVersion
+        p[Keys.notePreview] = s.notePreview
     }
 }
 
