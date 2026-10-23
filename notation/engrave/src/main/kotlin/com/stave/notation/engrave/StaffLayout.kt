@@ -2,6 +2,7 @@ package com.stave.notation.engrave
 
 import com.stave.notation.engrave.smufl.EngravingDefaults
 import com.stave.notation.engrave.smufl.Glyph
+import com.stave.notation.engrave.smufl.Point
 import com.stave.notation.model.Barline
 import com.stave.notation.model.Chord
 import com.stave.notation.model.Clef
@@ -9,16 +10,19 @@ import com.stave.notation.model.DurationType
 import com.stave.notation.model.ElementId
 import com.stave.notation.model.Event
 import com.stave.notation.model.Fraction
+import com.stave.notation.model.GraceType
 import com.stave.notation.model.KeySignature
 import com.stave.notation.model.Note
-import com.stave.notation.model.Pitch
 import com.stave.notation.model.Rest
 import com.stave.notation.model.Score
+import com.stave.notation.model.Slur
 import com.stave.notation.model.Staff
 import com.stave.notation.model.StemDirection
 import com.stave.notation.model.Tempo
+import com.stave.notation.model.Tie
 import com.stave.notation.model.TimeSignature
 import com.stave.notation.model.TimeSymbol
+import com.stave.notation.model.Tuplet
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -34,11 +38,17 @@ data class LayoutStyle(
     val stemLength: Double = 3.5,
     val barStart: Double = 1.2,
     val barEnd: Double = 0.9,
+    /** Grace notes are drawn at this fraction of normal size. */
+    val graceSize: Double = 0.62,
 )
 
 /**
  * Lays out one staff of a score as a single continuous system (the view used for entry on a
  * phone). Pure geometry: given the same score it always returns the same display list.
+ *
+ * Each bar is done in two passes: first the rhythm decides beam groups and stem directions, and
+ * the notes are spaced and placed; then stems, flags, beams and tuplet marks are drawn from the
+ * placed notes. Ties and slurs, which can span bars, are drawn once every note is placed.
  */
 class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
 
@@ -46,37 +56,38 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         val out = Builder()
         var x = 0.6
 
-        // System start: clef, key, meter.
         val clef = staff.clefAt(0)
         x = drawClef(out, clef, x) + 1.0
         x = drawKey(out, score.keyAt(0), clef, x)
         x = drawTime(out, score.timeAt(0), x) + 0.4
-        drawTempo(out, score.tempoAt(0), x + style.barStart)
+        out.tempos += (score.tempoAt(0) ?: NO_TEMPO) to (x + style.barStart)
 
         val spans = ArrayList<MeasureSpan>()
         for (m in 0 until score.measureCount) {
             val info = score.measures[m]
             val start = x
-            // Changes of key or meter at a later bar are shown at its start.
             if (m > 0 && info.key != null) x = drawKey(out, info.key!!, staff.clefAt(m), x + 0.8)
             if (m > 0 && info.time != null) x = drawTime(out, info.time!!, x + 0.8)
-            if (m > 0 && info.tempo != null) drawTempo(out, info.tempo, x + style.barStart)
+            if (m > 0 && info.tempo != null) out.tempos += info.tempo!! to (x + style.barStart)
+            val contentLeft = x
             x = layoutMeasure(out, score, staff, m, x)
+            val contentRight = x
             x = drawBarline(out, info.endBarline, x)
-            spans += MeasureSpan(m, start, x)
+            spans += MeasureSpan(m, start, x, contentLeft, contentRight)
         }
+        drawTiesAndSlurs(out, score)
         val width = x + 0.2
-        // Staff lines under everything.
         val t = EngravingDefaults.staffLineThickness
         val lines = (0 until 5).map { LineItem(0.0, it.toDouble(), width - 0.2, it.toDouble(), t) }
         return out.build(lines, spans, width)
     }
 
-    // ---------------------------------------------------------------- measures and spacing
+    // ================================================================ one bar
 
-    private class Column(val position: Fraction, val events: MutableList<Pair<Int, Event>> = ArrayList()) {
-        var leftExtent = 0.0
-        var rightExtent = 1.2
+    private class Column(val position: Fraction) {
+        val events = ArrayList<Prepared>()
+        val leftExtent get() = events.maxOfOrNull { it.leftExtent } ?: 0.0
+        val rightExtent get() = events.maxOfOrNull { it.rightExtent } ?: 1.2
     }
 
     private fun layoutMeasure(out: Builder, score: Score, staff: Staff, m: Int, startX: Double): Double {
@@ -85,43 +96,80 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         val time = score.timeAt(m)
         val clef = staff.clefAt(m)
         val key = score.keyAt(m)
+        val multiVoice = content.voices.count { v -> v.events.any { !(it is Rest && !it.visible) } } > 1
 
-        // A bar holding just one whole-bar rest in every voice gets a fixed width and a centred rest.
-        val events = content.voices.mapIndexed { v, voice -> voice.timed().map { (pos, e) -> Triple(v, pos, e) } }.flatten()
-        val visible = events.filter { (_, _, e) -> !(e is Rest && !e.visible) }
-        if (visible.size == 1 && visible[0].third is Rest && visible[0].third.duration.length == length) {
-            val rest = visible[0].third as Rest
+        // A bar holding one whole-bar rest is a fixed width with the rest centred.
+        val visible = content.voices.flatMap { it.events }.filter { !(it is Rest && !it.visible) }
+        if (visible.size == 1 && visible[0] is Rest && visible[0].duration.length == length) {
+            val rest = visible[0] as Rest
             val width = 7.0
             val glyph = if (length >= Fraction.whole(2)) Glyph.REST_DOUBLE_WHOLE else Glyph.REST_WHOLE
             val gx = startX + width / 2 - glyph.width / 2
-            val y = if (glyph == Glyph.REST_WHOLE) 1.0 else 2.0
-            out.glyph(glyph, gx, y, rest.id)
+            out.glyph(glyph, gx, if (glyph == Glyph.REST_WHOLE) 1.0 else 2.0, rest.id)
             out.hit(rest.id, Box(gx - 0.3, 0.6, gx + glyph.width + 0.3, 2.6), "Measure ${m + 1}, ${if (length == Fraction.ONE) "whole" else "full"} bar rest", m)
+            out.columns += ColumnX(m, Fraction.ZERO, startX + style.barStart)
             return startX + width
         }
 
-        // Columns: every distinct onset in the bar, across voices.
-        val columns = events.groupBy { it.second }.toSortedMap().map { (pos, list) ->
-            Column(pos).apply { list.forEach { (v, _, e) -> this.events += v to e } }
-        }
-        val alterations = AccidentalState(key)
-        val placed = columns.map { col -> col to col.events.map { (v, e) -> prepare(e, v, clef, alterations, content.voices.count { it.events.isNotEmpty() } > 1) } }
-        placed.forEach { (col, preps) ->
-            col.leftExtent = preps.maxOf { it.leftExtent }
-            col.rightExtent = preps.maxOf { it.rightExtent }
+        // 1. Rhythm only: beam groups and stem directions, per voice.
+        val stemOf = HashMap<ElementId, Boolean>()
+        val beamGroups = ArrayList<List<Chord>>()
+        content.voices.forEachIndexed { v, voice ->
+            beamGroupsOf(voice.timed(), time).forEach { group ->
+                val up = if (multiVoice) v % 2 == 0 else groupStemUp(group, clef)
+                group.forEach { stemOf[it.id] = up }
+                if (group.size >= 2) beamGroups += group
+            }
         }
 
-        // Duration-proportional spacing with minimum gaps (Gourlay-style).
+        // 2. Columns: each distinct onset across voices; grace notes ride with the next note.
+        val alterations = AccidentalState(key)
+        val columns = sortedMapOf<Fraction, Column>()
+        val geoms = ArrayList<ChordGeom>()
+        content.voices.forEachIndexed { v, voice ->
+            val pendingGrace = ArrayList<Chord>()
+            var lastPrepared: Prepared? = null
+            voice.timed().forEach { (pos, e) ->
+                if (e is Chord && e.grace == GraceType.AFTER) { lastPrepared?.afterGraces?.add(e); return@forEach }
+                if (e is Chord && e.grace != null) { pendingGrace += e; return@forEach }
+                val prep = when (e) {
+                    is Rest -> prepareRest(e, v, multiVoice)
+                    is Chord -> prepareChord(e, v, clef, alterations, stemOf[e.id] ?: autoStem(e, clef, multiVoice, v))
+                }
+                prep.graces += pendingGrace
+                pendingGrace.clear()
+                columns.getOrPut(pos) { Column(pos) }.events += prep
+                lastPrepared = prep
+            }
+        }
+        columns.values.flatMap { it.events }.forEach { it.measureGraces(clef, alterations) }
+
+        // 3. Space and place.
+        val ordered = columns.values.toList()
         var x = startX + style.barStart
-        placed.forEachIndexed { i, (col, preps) ->
+        ordered.forEachIndexed { i, col ->
             x += col.leftExtent
-            preps.forEach { it.draw(out, x, m, time, col.position) }
-            val next = placed.getOrNull(i + 1)?.first
-            val gapTo = next?.position ?: length
-            val ideal = spaceFor(gapTo - col.position)
+            out.columns += ColumnX(m, col.position, x)
+            col.events.forEach { prep -> prep.place(out, x, m, time, col.position)?.let { geoms += it } }
+            val next = ordered.getOrNull(i + 1)
+            val ideal = spaceFor((next?.position ?: length) - col.position)
             val minimum = col.rightExtent + (next?.leftExtent ?: 0.0) + style.minNoteGap
             x += max(ideal, minimum) - (next?.leftExtent ?: 0.0)
         }
+
+        // 4. Stems, flags and beams from the placed notes.
+        val byId = geoms.associateBy { it.chord.id }
+        val beamed = HashSet<ElementId>()
+        beamGroups.forEach { group ->
+            val gs = group.mapNotNull { byId[it.id] }
+            if (gs.size >= 2) { drawBeamGroup(out, gs); gs.forEach { beamed += it.chord.id } }
+        }
+        geoms.filter { it.chord.id !in beamed && it.chord.duration.type.hasStem }.forEach { drawStemAndFlag(out, it) }
+        geoms.forEach { out.chordGeoms[it.chord.id] = it; it.notes.forEachIndexed { i, n -> out.noteGeoms[n.id] = it to i } }
+
+        // 5. Tuplet numbers and brackets.
+        drawTuplets(out, content.voices.map { it.timed() }, geoms, beamGroups)
+
         return x + style.barEnd - 0.4
     }
 
@@ -130,134 +178,400 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         return style.quarterSpace * quarters.pow(style.spacingRatio)
     }
 
-    // ---------------------------------------------------------------- one event
+    // ================================================================ beaming
 
-    /** A positioned-later event: how far it reaches left (accidentals) and right (heads, dots, flags). */
-    private interface Prepared {
-        val leftExtent: Double
-        val rightExtent: Double
-        fun draw(out: Builder, x: Double, measure: Int, time: TimeSignature, position: Fraction)
+    /**
+     * Groups of consecutive eighths-or-shorter chords that beam together: within one beam group
+     * of the meter (or one tuplet), broken by rests and longer notes. Singles come back too (they
+     * still need a consistent stem direction) but only groups of two or more get a beam.
+     */
+    private fun beamGroupsOf(timed: List<Pair<Fraction, Event>>, time: TimeSignature): List<List<Chord>> {
+        val bounds = time.beamGroups() + time.measureLength
+        fun window(pos: Fraction, e: Event): String {
+            e.duration.tuplet?.let { t -> return "t" + generateSequence(t) { it.parent }.last().id }
+            val i = bounds.indexOfLast { it <= pos }
+            // A note running past its window's end can't share a beam with the next window.
+            return if (pos + e.timeLength > bounds[i + 1]) "x$pos" else "w$i"
+        }
+        val beats = time.beatBoundaries() + time.measureLength
+        val groups = ArrayList<List<Chord>>()
+        var current = ArrayList<Pair<Fraction, Chord>>()
+        var key: String? = null
+        fun flush() {
+            if (current.isEmpty()) return
+            // Sixteenths and shorter beam by the beat even where eighths would beam further.
+            if (key?.startsWith("w") == true && current.any { it.second.duration.type.flags >= 2 }) {
+                current.groupBy { (pos, _) -> beats.indexOfLast { it <= pos } }.values.forEach { g -> groups += g.map { it.second } }
+            } else groups += current.map { it.second }
+            current = ArrayList()
+        }
+        for ((pos, e) in timed) {
+            if (e.isGrace) continue
+            val beamable = e is Chord && e.duration.type.flags > 0
+            val k = window(pos, e)
+            if (beamable && k == key) {
+                current += pos to (e as Chord)
+            } else {
+                flush()
+                key = null
+                if (beamable) { current += pos to (e as Chord); key = k } else if (e is Chord) groups += listOf(e)
+            }
+        }
+        flush()
+        return groups
     }
 
-    private fun prepare(e: Event, voice: Int, clef: Clef, state: AccidentalState, multiVoice: Boolean): Prepared = when (e) {
-        is Rest -> prepareRest(e, voice, multiVoice)
-        is Chord -> prepareChord(e, voice, clef, state, multiVoice)
+    private fun steps(c: Chord, clef: Clef) = c.notes.map { clef.staffStep(it.pitch) }
+
+    /** A group's stems point away from whichever note is furthest from the middle line. */
+    private fun groupStemUp(group: List<Chord>, clef: Clef): Boolean {
+        group.singleOrNull()?.let { c -> when (c.stem) { StemDirection.UP -> return true; StemDirection.DOWN -> return false; else -> Unit } }
+        val all = group.flatMap { steps(it, clef) }
+        return (all.max() - 4) < (4 - all.min())
     }
 
-    private fun prepareRest(r: Rest, voice: Int, multiVoice: Boolean) = object : Prepared {
+    private fun autoStem(c: Chord, clef: Clef, multiVoice: Boolean, voice: Int) = when {
+        c.stem == StemDirection.UP -> true
+        c.stem == StemDirection.DOWN -> false
+        multiVoice -> voice % 2 == 0
+        else -> groupStemUp(listOf(c), clef)
+    }
+
+    private fun drawStemAndFlag(out: Builder, g: ChordGeom) {
+        val t = EngravingDefaults.stemThickness * g.size
+        val extra = max(0, g.chord.duration.type.flags - 2) * 0.75 * g.size
+        val length = (if (g.grace) 2.6 else style.stemLength) * (if (g.grace) 1.0 else 1.0)
+        if (g.stemUp) {
+            val to = if (g.grace) g.ys.min() - length * g.size else min(g.ys.min() - length - extra, 2.0)
+            out.line(g.stemX, g.stemStart, g.stemX, to, t, g.chord.id)
+            g.stemEnd = to
+            flagGlyph(g.chord.duration.type, up = true)?.let { f ->
+                val fa = f.anchor("stemUpNW") ?: Point(0.0, 0.0)
+                out.glyph(f, g.stemX - t / 2 - fa.x * g.size, to + fa.y * g.size, g.chord.id, g.size)
+            }
+        } else {
+            val to = if (g.grace) g.ys.max() + length * g.size else max(g.ys.max() + style.stemLength + extra, 2.0)
+            out.line(g.stemX, g.stemStart, g.stemX, to, t, g.chord.id)
+            g.stemEnd = to
+            flagGlyph(g.chord.duration.type, up = false)?.let { f ->
+                val fa = f.anchor("stemDownSW") ?: Point(0.0, 0.0)
+                out.glyph(f, g.stemX - t / 2 - fa.x * g.size, to + fa.y * g.size, g.chord.id, g.size)
+            }
+        }
+        if (g.chord.grace == GraceType.ACCIACCATURA) {
+            // The slash through an acciaccatura's stem and flag.
+            val sy = g.stemStart + (g.stemEnd - g.stemStart) * 0.55
+            out.line(g.stemX - 0.55 * g.size, sy + 0.45 * g.size, g.stemX + 0.75 * g.size, sy - 0.55 * g.size, 0.1, g.chord.id)
+        }
+        g.updateBox()
+    }
+
+    /**
+     * One beam group: a beam from the first stem to the last, sloped with the melody (at most
+     * one space, flat when an inner note is more extreme than both ends), moved so every stem is
+     * long enough; then secondary beams for 16ths and shorter, as hooks for lone short notes.
+     */
+    private fun drawBeamGroup(out: Builder, gs: List<ChordGeom>) {
+        val up = gs.first().stemUp
+        val thick = EngravingDefaults.beamThickness
+        val gap = EngravingDefaults.beamSpacing + thick
+        val maxLevels = gs.maxOf { it.chord.duration.type.flags }
+        val first = gs.first(); val last = gs.last()
+        fun outer(g: ChordGeom) = if (up) g.ys.min() else g.ys.max()
+        val dx = last.stemX - first.stemX
+        var slope = if (dx <= 0) 0.0 else (outer(last) - outer(first)) / dx
+        val inner = gs.drop(1).dropLast(1)
+        val innerExtreme = inner.any { g -> if (up) outer(g) < min(outer(first), outer(last)) else outer(g) > max(outer(first), outer(last)) }
+        if (innerExtreme) slope = 0.0
+        slope = slope.coerceIn(-1.0 / max(dx, 1.0), 1.0 / max(dx, 1.0)) * min(dx, 4.0) / max(min(dx, 4.0), 1.0)
+        // Start from the ideal stem length at the first chord, then shift so every stem reaches.
+        val minStem = style.stemLength - 0.25 + (maxLevels - 1) * gap * 0.5
+        var y0 = if (up) outer(first) - style.stemLength else outer(first) + style.stemLength
+        fun beamY(x: Double) = y0 + slope * (x - first.stemX)
+        gs.forEach { g ->
+            val need = if (up) outer(g) - minStem else outer(g) + minStem
+            val at = beamY(g.stemX)
+            if (up && at > need) y0 -= at - need
+            if (!up && at < need) y0 += need - at
+        }
+        // Beams reach at least the middle line.
+        if (up && beamY((first.stemX + last.stemX) / 2) > 2.0) y0 -= beamY((first.stemX + last.stemX) / 2) - 2.0
+        if (!up && beamY((first.stemX + last.stemX) / 2) < 2.0) y0 += 2.0 - beamY((first.stemX + last.stemX) / 2)
+
+        val t = EngravingDefaults.stemThickness
+        gs.forEach { g ->
+            val end = beamY(g.stemX)
+            out.line(g.stemX, g.stemStart, g.stemX, end, t, g.chord.id)
+            g.stemEnd = end
+            g.updateBox(extraBeams = (maxLevels - 1) * gap)
+        }
+        fun beam(x1: Double, x2: Double, level: Int, owner: ElementId) {
+            val off = level * gap * (if (up) 1 else -1)
+            val a = beamY(x1) + off; val b = beamY(x2) + off
+            val th = if (up) thick else -thick
+            out.items += PolygonItem(listOf(x1 to a, x2 to b, x2 to b + th, x1 to a + th), owner)
+        }
+        val half = t / 2
+        beam(first.stemX - half, last.stemX + half, 0, first.chord.id)
+        for (level in 1 until maxLevels) {
+            var i = 0
+            while (i < gs.size) {
+                if (gs[i].chord.duration.type.flags <= level) { i++; continue }
+                var j = i
+                while (j + 1 < gs.size && gs[j + 1].chord.duration.type.flags > level) j++
+                if (j > i) {
+                    beam(gs[i].stemX - half, gs[j].stemX + half, level, gs[i].chord.id)
+                } else {
+                    // A lone shorter note gets a hook pointing into the group.
+                    val forward = i == 0 || (i < gs.size - 1 && gs[i - 1].chord.duration.type.flags < gs[i + 1].chord.duration.type.flags)
+                    val len = 1.1
+                    if (forward) beam(gs[i].stemX - half, gs[i].stemX + len, level, gs[i].chord.id)
+                    else beam(gs[i].stemX - len, gs[i].stemX + half, level, gs[i].chord.id)
+                }
+                i = j + 1
+            }
+        }
+        out.beams[first.chord.id] = BeamInfo(up, gs.map { it.chord.id }.toSet(), first.stemX, last.stemX, ::beamY)
+    }
+
+    internal class BeamInfo(val up: Boolean, val chords: Set<ElementId>, val x1: Double, val x2: Double, val y: (Double) -> Double)
+
+    // ================================================================ tuplets
+
+    /**
+     * The tuplet number over (or under) each group: just the number when one beam covers exactly
+     * the group, otherwise a bracket with the number in a gap in the middle.
+     */
+    private fun drawTuplets(out: Builder, voices: List<List<Pair<Fraction, Event>>>, geoms: List<ChordGeom>, beamGroups: List<List<Chord>>) {
+        val geomById = geoms.associateBy { it.chord.id }
+        voices.forEach { timed ->
+            timed.filter { !it.second.isGrace }.groupBy { (_, e) -> e.duration.tuplet?.let { t -> generateSequence(t) { it.parent }.last() } }
+                .filterKeys { it != null }
+                .forEach { (tuplet, members) ->
+                    tuplet as Tuplet
+                    val ids = members.map { it.second.id }
+                    val xs = ids.mapNotNull { out.eventX[it] }
+                    if (xs.isEmpty()) return@forEach
+                    val left = xs.min() - 0.2
+                    val right = (ids.mapNotNull { out.eventRight[it] }.maxOrNull() ?: xs.max()) + 0.2
+                    val digits = tuplet.actual.toString().map { Glyph.valueOf("TUPLET$it") }
+                    val numW = digits.sumOf { it.width }
+                    val chords = members.mapNotNull { it.second as? Chord }
+                    val beam = beamGroups.firstOrNull { g -> g.map { it.id }.toSet() == ids.toSet() }
+                    val gs = chords.mapNotNull { geomById[it.id] }
+                    if (beam != null && gs.isNotEmpty()) {
+                        val up = gs.first().stemUp
+                        val info = out.beams[beam.first().id]
+                        val mid = (gs.first().stemX + gs.last().stemX) / 2
+                        val by = info?.y?.invoke(mid) ?: (if (up) gs.minOf { it.stemEnd } else gs.maxOf { it.stemEnd })
+                        val y = if (up) by - 0.9 else by + 1.9
+                        var nx = mid - numW / 2
+                        digits.forEach { out.glyph(it, nx, y, null); nx += it.width }
+                    } else {
+                        // Bracket above everything in its span.
+                        val top = out.items.filter { it !is TextItem }.mapNotNull { inkBox(it) }
+                            .filter { it.right > left && it.left < right }.minOfOrNull { it.top } ?: 0.0
+                        val y = minOf(-1.0, top - 1.2)
+                        val cx = (left + right) / 2
+                        val gapL = cx - numW / 2 - 0.25; val gapR = cx + numW / 2 + 0.25
+                        val th = EngravingDefaults.tupletBracketThickness
+                        out.line(left, y + 0.6, left, y, th, null)
+                        out.line(left, y, gapL, y, th, null)
+                        out.line(gapR, y, right, y, th, null)
+                        out.line(right, y, right, y + 0.6, th, null)
+                        var nx = cx - numW / 2
+                        digits.forEach { out.glyph(it, nx, y + 0.5, null); nx += it.width }
+                    }
+                }
+        }
+    }
+
+    // ================================================================ ties and slurs
+
+    /** Ties hug the noteheads on the side away from the stem; slurs arch over or under the phrase. */
+    private fun drawTiesAndSlurs(out: Builder, score: Score) {
+        score.spanners.forEach { s ->
+            when (s) {
+                is Tie -> {
+                    val (a, ai) = out.noteGeoms[s.from] ?: return@forEach
+                    val (b, bi) = out.noteGeoms[s.to] ?: return@forEach
+                    // In a chord, upper notes tie upward and lower notes downward.
+                    val down = if (a.notes.size == 1) a.stemUp else ai < a.notes.size / 2
+                    val dir = if (down) 1.0 else -1.0
+                    val x1 = a.headX[ai] + a.w + 0.15
+                    val x2 = b.headX[bi] - 0.15
+                    val y1 = a.ys[ai] + dir * 0.4
+                    val y2 = b.ys[bi] + dir * 0.4
+                    val len = x2 - x1
+                    if (len <= 0.1) return@forEach
+                    out.items += CurveItem(x1, y1, x2, y2, dir * (0.45 + min(len * 0.06, 0.7)), 0.17, s.id)
+                }
+                is Slur -> {
+                    val a = out.chordGeoms[s.from] ?: return@forEach
+                    val b = out.chordGeoms[s.to] ?: return@forEach
+                    if (b.x <= a.x) return@forEach
+                    val above = !(a.stemUp && b.stemUp)
+                    val dir = if (above) -1.0 else 1.0
+                    fun end(g: ChordGeom, start: Boolean): Pair<Double, Double> = when {
+                        above && g.stemUp -> (g.stemX + (if (start) 0.0 else -0.2)) to g.stemEnd - 0.4
+                        above -> (g.x + g.w / 2) to g.ys.min() - 0.8
+                        else -> (g.x + g.w / 2) to g.ys.max() + 0.8
+                    }
+                    val (x1, y1) = end(a, true)
+                    val (x2, y2) = end(b, false)
+                    var height = dir * (0.6 + min((x2 - x1) * 0.05, 1.6))
+                    // Clear whatever lies between the ends.
+                    out.chordGeoms.values.filter { it.x > a.x && it.x < b.x }.forEach { g ->
+                        val tt = ((g.x + g.w / 2) - x1) / (x2 - x1)
+                        if (tt <= 0 || tt >= 1) return@forEach
+                        val line = y1 + (y2 - y1) * tt
+                        val extreme = if (above) min(g.ys.min(), if (g.stemUp) g.stemEnd else g.ys.min()) - 0.5 else max(g.ys.max(), if (!g.stemUp) g.stemEnd else g.ys.max()) + 0.5
+                        val need = (extreme - line) / (3 * tt * (1 - tt))
+                        if (above && need < height) height = need
+                        if (!above && need > height) height = need
+                    }
+                    out.items += CurveItem(x1, y1, x2, y2, height, 0.22, s.id)
+                }
+            }
+        }
+    }
+
+    // ================================================================ events
+
+    /** An event ready to place: how far it reaches left and right, and how to draw it at x. */
+    private abstract inner class Prepared {
+        val graces = ArrayList<Chord>()
+        val afterGraces = ArrayList<Chord>()
+        private var graceWidth = 0.0
+        private var afterWidth = 0.0
+        private val gracePreps = ArrayList<ChordPrep>()
+        private val afterPreps = ArrayList<ChordPrep>()
+        abstract val baseLeft: Double
+        abstract val baseRight: Double
+        val leftExtent get() = baseLeft + graceWidth
+        val rightExtent get() = baseRight + afterWidth
+
+        /** Grace notes take their place (and their accidentals) before or after the main event. */
+        fun measureGraces(clef: Clef, state: AccidentalState) {
+            graces.forEach { g -> gracePreps += prepareChord(g, 0, clef, state, true, style.graceSize) }
+            afterGraces.forEach { g -> afterPreps += prepareChord(g, 0, clef, state, true, style.graceSize) }
+            graceWidth = gracePreps.sumOf { it.leftExtent + it.rightExtent + 0.25 }
+            afterWidth = afterPreps.sumOf { it.leftExtent + it.rightExtent + 0.25 }
+        }
+
+        fun place(out: Builder, x: Double, measure: Int, time: TimeSignature, position: Fraction): ChordGeom? {
+            var gx = x - baseLeft - graceWidth
+            gracePreps.forEach { p ->
+                gx += p.leftExtent
+                p.drawAt(out, gx, measure, time, position)?.let { drawStemAndFlag(out, it); out.chordGeoms[it.chord.id] = it; it.notes.forEachIndexed { i, n -> out.noteGeoms[n.id] = it to i } }
+                gx += p.rightExtent + 0.25
+            }
+            val main = drawAt(out, x, measure, time, position)
+            var ax = x + baseRight + 0.25
+            afterPreps.forEach { p ->
+                ax += p.leftExtent
+                p.drawAt(out, ax, measure, time, position)?.let { drawStemAndFlag(out, it); out.chordGeoms[it.chord.id] = it; it.notes.forEachIndexed { i, n -> out.noteGeoms[n.id] = it to i } }
+                ax += p.rightExtent + 0.25
+            }
+            return main
+        }
+
+        abstract fun drawAt(out: Builder, x: Double, measure: Int, time: TimeSignature, position: Fraction): ChordGeom?
+    }
+
+    private fun prepareRest(r: Rest, voice: Int, multiVoice: Boolean) = object : Prepared() {
         val glyph = restGlyph(r.duration.type)
-        override val leftExtent = 0.0
-        override val rightExtent = glyph.width + if (r.duration.dots > 0) 0.4 + r.duration.dots * 0.5 else 0.0
-        override fun draw(out: Builder, x: Double, measure: Int, time: TimeSignature, position: Fraction) {
-            if (!r.visible) return
-            // Voices 1/3 rest higher and 2/4 lower when voices share the staff.
+        override val baseLeft = 0.0
+        override val baseRight = glyph.width + if (r.duration.dots > 0) 0.4 + r.duration.dots * 0.5 else 0.0
+        override fun drawAt(out: Builder, x: Double, measure: Int, time: TimeSignature, position: Fraction): ChordGeom? {
+            out.eventX[r.id] = x
+            out.eventRight[r.id] = x + glyph.width
+            if (!r.visible) return null
             val shift = if (!multiVoice) 0.0 else if (voice % 2 == 0) -1.0 else 1.0
-            val y = (when (r.duration.type) { DurationType.WHOLE -> 1.0; else -> 2.0 }) + shift
+            val y = (if (r.duration.type == DurationType.WHOLE) 1.0 else 2.0) + shift
             out.glyph(glyph, x, y, r.id)
             repeat(r.duration.dots) { d -> out.glyph(Glyph.AUGMENTATION_DOT, x + glyph.width + 0.3 + d * 0.5, y - 0.5, r.id) }
-            out.hit(r.id, Box(x - 0.3, 0.5 + shift, x + rightExtent + 0.3, 3.5 + shift), describe(measure, time, position, "${r.duration.spoken.removeSuffix(" note")} rest"), measure)
+            out.hit(r.id, Box(x - 0.3, 0.5 + shift, x + baseRight + 0.3, 3.5 + shift), describe(measure, time, position, "${r.duration.spoken.removeSuffix(" note")} rest"), measure)
+            return null
         }
     }
 
-    private fun prepareChord(c: Chord, voice: Int, clef: Clef, state: AccidentalState, multiVoice: Boolean): Prepared {
+    private open inner class ChordPrep(
+        val c: Chord,
+        val notes: List<Note>,
+        val steps: List<Int>,
+        val stemUp: Boolean,
+        val head: Glyph,
+        val size: Double,
+        val side: IntArray,
+        val accColumns: Map<Int, Triple<Int, Glyph, Int>>,
+        val accWidth: Double,
+        val grace: Boolean,
+    ) : Prepared() {
+        val w = head.width * size
+        private val leftShift = if (side.any { it == -1 }) w else 0.0
+        private val rightShift = if (side.any { it == 1 }) w else 0.0
+        private val dotsWidth = if (c.duration.dots > 0) 0.4 + c.duration.dots * 0.5 else 0.0
+        private val flagWidth = if (stemUp && c.duration.type.flags > 0) 1.1 * size else 0.0
+        override val baseLeft = accWidth + leftShift + if (accWidth > 0) 0.1 else 0.0
+        override val baseRight = w + rightShift + max(dotsWidth, flagWidth)
+
+        override fun drawAt(out: Builder, x: Double, measure: Int, time: TimeSignature, position: Fraction): ChordGeom {
+            val ys = steps.map { 4.0 - it * 0.5 }
+            val headX = notes.indices.map { i -> x + side[i] * w }
+            val ext = EngravingDefaults.legerLineExtension * size
+            val ledgerLeft = x - leftShift - ext
+            val ledgerRight = x + w + rightShift + ext
+            val low = steps.min(); val high = steps.max()
+            var s = -2
+            while (s >= low) { out.line(ledgerLeft, 4.0 - s * 0.5, ledgerRight, 4.0 - s * 0.5, EngravingDefaults.legerLineThickness, c.id); s -= 2 }
+            s = 10
+            while (s <= high) { out.line(ledgerLeft, 4.0 - s * 0.5, ledgerRight, 4.0 - s * 0.5, EngravingDefaults.legerLineThickness, c.id); s += 2 }
+            notes.forEachIndexed { i, n -> out.glyph(head, headX[i], ys[i], n.id, size) }
+
+            var colX = x - leftShift - 0.12
+            accColumns.values.groupBy { it.first }.toSortedMap().forEach { (_, list) ->
+                val colWidth = list.maxOf { it.second.width } * size
+                list.forEach { (_, g, i) -> out.glyph(g, colX - colWidth + (colWidth - g.width * size), ys[i], notes[i].id, size) }
+                colX -= colWidth + 0.15
+            }
+            if (c.duration.dots > 0) {
+                val dotX = x + w + rightShift + 0.3
+                notes.indices.map { i -> if (steps[i] % 2 == 0) ys[i] - 0.5 else ys[i] }.distinct().forEach { dy ->
+                    repeat(c.duration.dots) { d -> out.glyph(Glyph.AUGMENTATION_DOT, dotX + d * 0.5, dy, c.id, size) }
+                }
+            }
+            out.eventX[c.id] = x
+            out.eventRight[c.id] = x + w + rightShift
+            val anchor = if (stemUp) head.anchor("stemUpSE") ?: Point(head.width, 0.17) else head.anchor("stemDownNW") ?: Point(0.0, -0.17)
+            val t = EngravingDefaults.stemThickness * size
+            val stemX = if (stemUp) x + anchor.x * size - t / 2 else x + anchor.x * size + t / 2
+            val stemStart = if (stemUp) ys.max() - anchor.y * size else ys.min() - anchor.y * size
+            val geom = ChordGeom(c, notes, ys, headX, x, w, size, stemUp, stemX, stemStart, grace, leftExtent, rightExtent)
+            val what = (if (grace) "grace note, " else c.duration.spoken + ", ") + notes.reversed().joinToString(", ") { it.pitch.spoken }
+            out.hit(c.id, geom.box, describe(measure, time, position, what), measure)
+            geom.onBoxChange = { b -> out.updateHit(c.id, b) }
+            return geom
+        }
+    }
+
+    private fun prepareChord(c: Chord, voice: Int, clef: Clef, state: AccidentalState, stemUp: Boolean, size: Double = 1.0): ChordPrep {
         val notes = c.sorted
         val steps = notes.map { clef.staffStep(it.pitch) }
-        val stemUp = when (c.stem) {
-            StemDirection.UP -> true
-            StemDirection.DOWN -> false
-            StemDirection.AUTO -> if (multiVoice) voice % 2 == 0 else (steps.max() - 4) < (4 - steps.min())
-        }
+        val up = if (c.grace != null) true else stemUp
         val head = noteheadGlyph(c.duration.type)
-        val w = head.width
-
-        // Seconds in a chord: the second note of each pair goes to the other side of the stem.
-        val side = IntArray(notes.size) // 0 = normal, +1 = right of stem, -1 = left of stem
-        val order = if (stemUp) notes.indices else notes.indices.reversed()
+        val side = IntArray(notes.size)
+        val order = if (up) notes.indices else notes.indices.reversed()
         var prev: Int? = null
         for (i in order) {
             val p = prev
-            if (p != null && abs(steps[i] - steps[p]) == 1 && side[p] == 0) side[i] = if (stemUp) 1 else -1
+            if (p != null && abs(steps[i] - steps[p]) == 1 && side[p] == 0) side[i] = if (up) 1 else -1
             prev = i
         }
-
-        // Accidentals, decided in order through the bar (each note updates what follows).
         val shown = notes.map { n -> state.accidentalFor(n) }
         val columns = AccidentalColumns.place(steps.zip(shown).mapIndexedNotNull { i, (s, a) -> a?.let { Triple(i, s, it) } })
-        val accWidth = if (columns.isEmpty()) 0.0 else columns.values.groupBy { it.first }.entries.sumOf { (_, list) -> list.maxOf { it.second.width } + 0.15 }
-        val leftShift = if (side.any { it == -1 }) w else 0.0
-        val dotsWidth = if (c.duration.dots > 0) 0.4 + c.duration.dots * 0.5 else 0.0
-        val flagWidth = if (stemUp && c.duration.type.flags > 0) 1.1 else 0.0
-        val rightShift = if (side.any { it == 1 }) w else 0.0
-
-        return object : Prepared {
-            override val leftExtent = accWidth + leftShift + if (accWidth > 0) 0.1 else 0.0
-            override val rightExtent = w + rightShift + max(dotsWidth, flagWidth)
-
-            override fun draw(out: Builder, x: Double, measure: Int, time: TimeSignature, position: Fraction) {
-                val t = EngravingDefaults.stemThickness
-                val ys = steps.map { 4.0 - it * 0.5 }
-                val headX = notes.indices.map { i -> x + side[i] * w }
-                // Ledger lines (wide enough for displaced heads too).
-                val ledgerLeft = x - (if (side.any { it == -1 }) w else 0.0) - EngravingDefaults.legerLineExtension
-                val ledgerRight = x + w + (if (side.any { it == 1 }) w else 0.0) + EngravingDefaults.legerLineExtension
-                val low = steps.min(); val high = steps.max()
-                var s = -2
-                while (s >= low) { out.line(ledgerLeft, 4.0 - s * 0.5, ledgerRight, 4.0 - s * 0.5, EngravingDefaults.legerLineThickness, c.id); s -= 2 }
-                s = 10
-                while (s <= high) { out.line(ledgerLeft, 4.0 - s * 0.5, ledgerRight, 4.0 - s * 0.5, EngravingDefaults.legerLineThickness, c.id); s += 2 }
-
-                notes.forEachIndexed { i, n -> out.glyph(head, headX[i], ys[i], n.id) }
-
-                // Accidentals: columns leftward from the heads, outermost column furthest away.
-                var colX = x - leftShift - 0.12
-                columns.values.groupBy { it.first }.toSortedMap().forEach { (_, list) ->
-                    val colWidth = list.maxOf { it.second.width }
-                    list.forEach { (_, g, i) -> out.glyph(g, colX - colWidth + (colWidth - g.width), ys[i], notes[i].id) }
-                    colX -= colWidth + 0.15
-                }
-
-                // Stem and flag.
-                var stemTop = ys.min(); var stemBottom = ys.max()
-                if (c.duration.type.hasStem) {
-                    val extra = max(0, c.duration.type.flags - 2) * 0.75
-                    if (stemUp) {
-                        val anchor = head.anchor("stemUpSE") ?: com.stave.notation.engrave.smufl.Point(w, 0.17)
-                        val sx = x + anchor.x - t / 2
-                        val from = ys.max() - anchor.y
-                        val to = min(ys.min() - style.stemLength - extra, 2.0)
-                        out.line(sx, from, sx, to, t, c.id)
-                        stemTop = to
-                        flagGlyph(c.duration.type, up = true)?.let { f ->
-                            val fa = f.anchor("stemUpNW") ?: com.stave.notation.engrave.smufl.Point(0.0, 0.0)
-                            out.glyph(f, sx - t / 2 - fa.x, to + fa.y, c.id)
-                        }
-                    } else {
-                        val anchor = head.anchor("stemDownNW") ?: com.stave.notation.engrave.smufl.Point(0.0, -0.17)
-                        val sx = x + anchor.x + t / 2
-                        val from = ys.min() - anchor.y
-                        val to = max(ys.max() + style.stemLength + extra, 2.0)
-                        out.line(sx, from, sx, to, t, c.id)
-                        stemBottom = to
-                        flagGlyph(c.duration.type, up = false)?.let { f ->
-                            val fa = f.anchor("stemDownSW") ?: com.stave.notation.engrave.smufl.Point(0.0, 0.0)
-                            out.glyph(f, sx - t / 2 - fa.x, to + fa.y, c.id)
-                        }
-                    }
-                }
-
-                // Dots, nudged into spaces.
-                if (c.duration.dots > 0) {
-                    val dotX = x + w + rightShift + 0.3
-                    notes.indices.map { i -> if (steps[i] % 2 == 0) ys[i] - 0.5 else ys[i] }.distinct().forEach { dy ->
-                        repeat(c.duration.dots) { d -> out.glyph(Glyph.AUGMENTATION_DOT, dotX + d * 0.5, dy, c.id) }
-                    }
-                }
-
-                val box = Box(x - leftExtent, min(stemTop, ys.min() - 0.5), x + rightExtent, max(stemBottom, ys.max() + 0.5)).expand(0.2)
-                val what = c.duration.spoken + ", " + notes.reversed().joinToString(", ") { it.pitch.spoken }
-                out.hit(c.id, box, describe(measure, time, position, what), measure)
-            }
-        }
+        val accWidth = if (columns.isEmpty()) 0.0 else columns.values.groupBy { it.first }.entries.sumOf { (_, list) -> list.maxOf { it.second.width } * size + 0.15 }
+        return ChordPrep(c, notes, steps, up, head, size, side, columns, accWidth, c.grace != null)
     }
 
     private fun describe(measure: Int, time: TimeSignature, position: Fraction, what: String): String {
@@ -267,7 +581,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         return "Measure ${measure + 1}, beat $beatText, $what"
     }
 
-    // ---------------------------------------------------------------- signatures and barlines
+    // ================================================================ signatures and barlines
 
     private fun drawClef(out: Builder, clef: Clef, x: Double): Double {
         val glyph = when (clef) {
@@ -304,7 +618,6 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         TimeSymbol.COMMON -> { out.glyph(Glyph.TIME_SIG_COMMON, x, 2.0, null); x + Glyph.TIME_SIG_COMMON.width }
         TimeSymbol.CUT -> { out.glyph(Glyph.TIME_SIG_CUT_COMMON, x, 2.0, null); x + Glyph.TIME_SIG_CUT_COMMON.width }
         TimeSymbol.NORMAL -> {
-            // Numerators (with + between additive groups) over the denominator, centred on each other.
             val top = time.numerators.flatMapIndexed { i, n -> (if (i > 0) listOf(Glyph.TIME_SIG_PLUS) else emptyList()) + digits(n) }
             val bottom = digits(time.denominator)
             val topW = top.sumOf { it.width }
@@ -316,11 +629,6 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
             bottom.forEach { out.glyph(it, bx, 3.0, null); bx += it.width }
             x + width
         }
-    }
-
-    /** Tempo marks are placed once the music is drawn, so they can clear whatever is below them. */
-    private fun drawTempo(out: Builder, tempo: Tempo?, x: Double) {
-        if (tempo != null) out.tempos += tempo to x
     }
 
     private fun drawBarline(out: Builder, type: Barline, x: Double): Double {
@@ -344,7 +652,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         }
     }
 
-    // ---------------------------------------------------------------- glyph choices
+    // ================================================================ glyph choices
 
     private fun digits(n: Int): List<Glyph> = n.toString().map { Glyph.valueOf("TIME_SIG$it") }
 
@@ -377,6 +685,8 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
     }
 
     companion object {
+        private val NO_TEMPO = Tempo(100, text = "\u0000")
+
         fun metGlyph(t: DurationType) = when (t) {
             DurationType.BREVE, DurationType.WHOLE -> Glyph.MET_NOTE_WHOLE
             DurationType.HALF -> Glyph.MET_NOTE_HALF_UP
@@ -395,32 +705,79 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
             2 -> Glyph.ACCIDENTAL_DOUBLE_SHARP
             else -> Glyph.ACCIDENTAL_NATURAL
         }
+
+        fun inkBox(d: Drawable): Box? = when (d) {
+            is GlyphItem -> d.bounds
+            is LineItem -> Box(min(d.x1, d.x2), min(d.y1, d.y2), max(d.x1, d.x2), max(d.y1, d.y2))
+            is PolygonItem -> Box(d.points.minOf { it.first }, d.points.minOf { it.second }, d.points.maxOf { it.first }, d.points.maxOf { it.second })
+            is CurveItem -> Box(min(d.x1, d.x2), min(min(d.y1, d.y2), min(d.y1, d.y2) + d.height * 0.75), max(d.x1, d.x2), max(max(d.y1, d.y2), max(d.y1, d.y2) + d.height * 0.75))
+            is TextItem -> null
+        }
     }
 
-    // ---------------------------------------------------------------- output
+    // ================================================================ output
 
-    private class Builder {
+    /** A placed chord: everything later passes need (stems, beams, ties, slurs, hit box). */
+    internal class ChordGeom(
+        val chord: Chord,
+        val notes: List<Note>,
+        val ys: List<Double>,
+        val headX: List<Double>,
+        val x: Double,
+        val w: Double,
+        val size: Double,
+        val stemUp: Boolean,
+        val stemX: Double,
+        val stemStart: Double,
+        val grace: Boolean,
+        private val left: Double,
+        private val right: Double,
+    ) {
+        var stemEnd: Double = if (stemUp) ys.min() else ys.max()
+        var onBoxChange: (Box) -> Unit = {}
+        var box: Box = Box(x - left, ys.min() - 0.5, x + right, ys.max() + 0.5).expand(0.2)
+            private set
+
+        fun updateBox(extraBeams: Double = 0.0) {
+            val top = min(ys.min() - 0.5, stemEnd - (if (stemUp) extraBeams + 0.3 else 0.0))
+            val bottom = max(ys.max() + 0.5, stemEnd + (if (!stemUp) extraBeams + 0.3 else 0.0))
+            box = Box(x - left, top, x + right, bottom).expand(0.2)
+            onBoxChange(box)
+        }
+    }
+
+    internal class Builder {
         val items = ArrayList<Drawable>()
         val hits = ArrayList<HitTarget>()
+        val columns = ArrayList<ColumnX>()
+        val tempos = ArrayList<Pair<Tempo, Double>>()
+        val chordGeoms = LinkedHashMap<ElementId, ChordGeom>()
+        val noteGeoms = HashMap<ElementId, Pair<ChordGeom, Int>>()
+        val eventX = HashMap<ElementId, Double>()
+        val eventRight = HashMap<ElementId, Double>()
+        val beams = HashMap<ElementId, BeamInfo>()
+
         fun glyph(g: Glyph, x: Double, y: Double, owner: ElementId?, size: Double = 1.0) { items += GlyphItem(g, x, y, size, owner) }
         fun line(x1: Double, y1: Double, x2: Double, y2: Double, t: Double, owner: ElementId?) { items += LineItem(x1, y1, x2, y2, t, owner) }
         fun text(s: String, x: Double, y: Double, size: Double, face: TextFace) { items += TextItem(s, x, y, size, face) }
         fun hit(id: ElementId, box: Box, description: String, measure: Int) { hits += HitTarget(id, box, description, measure) }
-
-        val tempos = ArrayList<Pair<Tempo, Double>>()
+        fun updateHit(id: ElementId, box: Box) {
+            val i = hits.indexOfFirst { it.id == id }
+            if (i >= 0) hits[i] = hits[i].copy(box = box)
+        }
 
         /**
          * Tempo mark at [x]: words, then the beat note and "= bpm". It sits above the highest ink
-         * under it (high notes, ledger lines), and never lower than just above the staff.
+         * under it (high notes, ledger lines, beams), and never lower than just above the staff.
          */
         private fun placeTempo(tempo: Tempo, x: Double) {
+            if (tempo.text == "\u0000") return
             val size = 1.8
             val charW = size * 0.62 // IBM Plex Mono advances 0.6 em per character
             val wordsW = if (tempo.text.isBlank()) 0.0 else tempo.text.length * charW + 0.9
             val note = metGlyph(tempo.beat.type)
             val width = wordsW + note.width * 0.85 + tempo.beat.dots * 0.6 + (tempo.bpm.toString().length + 3) * charW
-            val inkTop = items.filter { it !is TextItem }.mapNotNull { inkSpan(it) }
-                .filter { (l, r, _) -> r > x - 0.5 && l < x + width + 0.5 }.minOfOrNull { it.third } ?: 0.0
+            val inkTop = items.mapNotNull { inkBox(it) }.filter { it.right > x - 0.5 && it.left < x + width + 0.5 }.minOfOrNull { it.top } ?: 0.0
             val baseline = minOf(-1.6, inkTop - 1.2)
             var tx = x
             if (tempo.text.isNotBlank()) { text(tempo.text, tx, baseline, size, TextFace.PLAIN_BOLD); tx += wordsW }
@@ -430,25 +787,17 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
             text(" = ${tempo.bpm}", tx, baseline, size, TextFace.PLAIN)
         }
 
-        /** (left, right, top) of a drawable's ink. */
-        private fun inkSpan(d: Drawable): Triple<Double, Double, Double>? = when (d) {
-            is GlyphItem -> d.bounds.let { Triple(it.left, it.right, it.top) }
-            is LineItem -> Triple(minOf(d.x1, d.x2), maxOf(d.x1, d.x2), minOf(d.y1, d.y2))
-            is TextItem -> null
-        }
-
         fun build(staffLines: List<LineItem>, spans: List<MeasureSpan>, width: Double): SystemLayout {
             tempos.forEach { (t, x) -> placeTempo(t, x) }
             var top = 0.0
             var bottom = 4.0
             items.forEach { d ->
                 when (d) {
-                    is GlyphItem -> d.bounds.let { top = min(top, it.top); bottom = max(bottom, it.bottom) }
-                    is LineItem -> { top = min(top, min(d.y1, d.y2)); bottom = max(bottom, max(d.y1, d.y2)) }
                     is TextItem -> { top = min(top, d.y - d.size); bottom = max(bottom, d.y + d.size * 0.3) }
+                    else -> inkBox(d)?.let { top = min(top, it.top); bottom = max(bottom, it.bottom) }
                 }
             }
-            return SystemLayout(staffLines + items, hits, spans, width, top, bottom)
+            return SystemLayout(staffLines + items, hits, spans, width, columns.toList(), top, bottom)
         }
     }
 }
@@ -458,10 +807,10 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
  * applies to that letter and octave until the end of the bar.
  */
 internal class AccidentalState(private val key: KeySignature) {
-    private val inBar = HashMap<Pair<Int, Int>, Int>() // (step index, octave) -> alter in force
+    private val inBar = HashMap<Pair<Int, Int>, Int>()
 
     fun accidentalFor(n: Note): Glyph? {
-        val p: Pitch = n.pitch
+        val p = n.pitch
         val slot = p.step.index to p.octave
         val current = inBar[slot] ?: key.alterFor(p.step)
         inBar[slot] = p.alter
@@ -475,14 +824,13 @@ internal class AccidentalState(private val key: KeySignature) {
  * others by at least six staff steps (a sixth).
  */
 internal object AccidentalColumns {
-    /** Input: (note index, staff step, glyph). Output: note index → (column, glyph, note index). */
     fun place(accs: List<Triple<Int, Int, Glyph>>): Map<Int, Triple<Int, Glyph, Int>> {
         if (accs.isEmpty()) return emptyMap()
         val byStep = accs.sortedByDescending { it.second }
         val order = ArrayList<Triple<Int, Int, Glyph>>()
         var lo = 0; var hi = byStep.size - 1; var top = true
         while (lo <= hi) { order += if (top) byStep[lo++] else byStep[hi--]; top = !top }
-        val columns = ArrayList<MutableList<Int>>() // steps in each column
+        val columns = ArrayList<MutableList<Int>>()
         val result = HashMap<Int, Triple<Int, Glyph, Int>>()
         order.forEach { (i, step, glyph) ->
             val col = columns.indexOfFirst { c -> c.all { abs(it - step) >= 6 } }.let { if (it >= 0) it else { columns += ArrayList<Int>(); columns.size - 1 } }
@@ -507,4 +855,3 @@ internal object KeyPositions {
         else -> if (sharps) trebleSharps else trebleFlats
     }
 }
-

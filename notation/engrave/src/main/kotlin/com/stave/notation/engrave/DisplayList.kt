@@ -35,6 +35,15 @@ data class GlyphItem(val glyph: Glyph, val x: Double, val y: Double, val size: D
     val bounds: Box get() = Box(x + glyph.sw.x * size, y - glyph.ne.y * size, x + glyph.ne.x * size, y - glyph.sw.y * size)
 }
 
+/** A filled polygon (beams), points in order. */
+data class PolygonItem(val points: List<Pair<Double, Double>>, override val owner: ElementId? = null) : Drawable
+
+/**
+ * A tie or slur: a filled crescent from (x1, y1) to (x2, y2) bulging by [height] (negative = up),
+ * [thickness] at its middle and thin at the ends.
+ */
+data class CurveItem(val x1: Double, val y1: Double, val x2: Double, val y2: Double, val height: Double, val thickness: Double, override val owner: ElementId? = null) : Drawable
+
 /** A straight line [thickness] spaces wide, with butt ends. */
 data class LineItem(val x1: Double, val y1: Double, val x2: Double, val y2: Double, val thickness: Double, override val owner: ElementId? = null) : Drawable
 
@@ -44,8 +53,14 @@ data class TextItem(val text: String, val x: Double, val y: Double, val size: Do
 /** Something the user can tap, with a plain-language description for TalkBack. */
 data class HitTarget(val id: ElementId, val box: Box, val description: String, val measure: Int)
 
-/** One measure's horizontal extent, for scrolling to it and announcing "Measure 4". */
-data class MeasureSpan(val index: Int, val left: Double, val right: Double)
+/**
+ * One measure's horizontal extent, for scrolling to it and announcing "Measure 4".
+ * [contentLeft]..[contentRight] is where its notes go (after any clef/key/time change).
+ */
+data class MeasureSpan(val index: Int, val left: Double, val right: Double, val contentLeft: Double = left, val contentRight: Double = right)
+
+/** Where a rhythmic position in a bar is drawn: used to place the input cursor and to map taps to positions. */
+data class ColumnX(val measure: Int, val position: com.stave.notation.model.Fraction, val x: Double)
 
 /** A laid-out system: everything to draw, what can be tapped, and the measures it holds. */
 data class SystemLayout(
@@ -53,6 +68,8 @@ data class SystemLayout(
     val hits: List<HitTarget>,
     val measures: List<MeasureSpan>,
     val width: Double,
+    /** Every drawn rhythmic position, in order. */
+    val columns: List<ColumnX> = emptyList(),
     /** Ink extents above and below the staff (top is negative when things stick out above). */
     val top: Double,
     val bottom: Double,

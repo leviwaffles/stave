@@ -18,6 +18,11 @@ import com.stave.notation.model.Step
 import com.stave.notation.model.Tempo
 import com.stave.notation.model.TimeSignature
 import com.stave.notation.model.Tuplet
+import com.stave.notation.model.AddGrace
+import com.stave.notation.model.AddSlur
+import com.stave.notation.model.ElementId
+import com.stave.notation.model.GraceType
+import com.stave.notation.model.ToggleTie
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -125,7 +130,9 @@ class StaffLayoutTest {
         assertTrue("an eighth takes less room than a dotted quarter", gaps[0] < gaps[2])
         assertEquals(1, l.glyphs(Glyph.AUGMENTATION_DOT).size)
         assertTrue(l.glyphs(Glyph.AUGMENTATION_DOT)[0].y == 2.5) // G4 is on a line, so its dot moves up into the space
-        assertEquals(3, l.glyphs(Glyph.FLAG8TH_UP).size)
+        // The first two eighths share a beat and beam together; the one after the dotted quarter keeps its flag.
+        assertEquals(1, l.glyphs(Glyph.FLAG8TH_UP).size)
+        assertEquals(1, l.items.filterIsInstance<PolygonItem>().size)
     }
 
     @Test fun `hit descriptions read like a score`() {
@@ -154,5 +161,85 @@ class StaffLayoutTest {
         )))
         assertEquals(1, l.glyphs(Glyph.FLAG128TH_DOWN).size)
         assertEquals(1, l.glyphs(Glyph.REST128TH).size)
+    }
+
+    private fun Score.chords() = parts[0].staves[0].measures.flatMap { m -> m.voices.flatMap { it.events } }.filterIsInstance<Chord>()
+
+    @Test fun `eighths beam by beat group and stems end on the beam`() {
+        val e = Duration(DurationType.EIGHTH)
+        val g = listOf(p(Step.G, 4))
+        // 4/4: eighths beam in halves of the bar, so eight eighths make two beams.
+        val l = StaffLayout().layout(score(List(8) { g to e }))
+        val beams = l.items.filterIsInstance<PolygonItem>()
+        assertEquals(2, beams.size)
+        assertTrue(l.glyphs(Glyph.FLAG8TH_UP).isEmpty())
+        val beamTop = beams[0].points.minOf { it.second }
+        val stems = l.items.filterIsInstance<LineItem>().filter { it.x1 == it.x2 && it.thickness < 0.15 && it.y1 > it.y2 }
+        assertEquals(8, stems.size)
+        stems.take(4).forEach { s -> assertTrue("stem reaches the beam", kotlin.math.abs(s.y2 - beamTop) < 0.6) }
+        // A rest breaks the beam.
+        val broken = StaffLayout().layout(score(listOf(g to e, g to e, emptyList<Pitch>() to e, g to e, g to Duration(DurationType.HALF))))
+        assertEquals(1, broken.items.filterIsInstance<PolygonItem>().size)
+        assertEquals(1, broken.glyphs(Glyph.FLAG8TH_UP).size)
+    }
+
+    @Test fun `sixteenths get a second beam and a lone sixteenth gets a hook`() {
+        val g = listOf(p(Step.A, 4))
+        val s16 = Duration(DurationType.N16)
+        val l = StaffLayout().layout(score(listOf(g to s16, g to s16, g to s16, g to s16, g to Duration(DurationType.EIGHTH, 1), g to s16, g to Duration(DurationType.HALF))))
+        // Four 16ths: primary + secondary. Dotted eighth + 16th: primary + hook.
+        assertEquals(4, l.items.filterIsInstance<PolygonItem>().size)
+    }
+
+    @Test fun `a beamed triplet shows just its number, an unbeamed one gets a bracket`() {
+        val t = Tuplet(ids.next(), 3, 2, DurationType.EIGHTH)
+        val e3 = Duration(DurationType.EIGHTH, tuplet = t)
+        val g = listOf(p(Step.B, 4))
+        val l = StaffLayout().layout(score(listOf(g to e3, g to e3, g to e3, g to q, g to Duration(DurationType.HALF))))
+        assertEquals(1, l.glyphs(Glyph.TUPLET3).size)
+        assertEquals(1, l.items.filterIsInstance<PolygonItem>().size)
+        val qt = Tuplet(ids.next(), 3, 2, DurationType.QUARTER)
+        val q3 = Duration(DurationType.QUARTER, tuplet = qt)
+        val b = StaffLayout().layout(score(listOf(g to q3, g to q3, g to q3, g to Duration(DurationType.HALF))))
+        assertEquals(1, b.glyphs(Glyph.TUPLET3).size)
+        val bracket = b.items.filterIsInstance<LineItem>().filter { it.y1 < 0 && it.y2 < 0 && it.y1 == it.y2 }
+        assertEquals(2, bracket.size) // two halves either side of the number
+    }
+
+    @Test fun `ties curve away from the stem and slurs arch over the phrase`() {
+        val g = listOf(p(Step.G, 4))
+        var s = score(listOf(g to Duration(DurationType.HALF), g to Duration(DurationType.HALF)), listOf(g to q, listOf(p(Step.C, 5)) to q, listOf(p(Step.E, 5)) to q, g to q))
+        val c = s.chords()
+        s = ToggleTie(c[1].notes[0].id, ElementId(9001)).apply(s)
+        s = AddSlur(ElementId(9002), c[2].id, c[4].id).apply(s)
+        val l = StaffLayout().layout(s)
+        val curves = l.items.filterIsInstance<CurveItem>()
+        val tie = curves.single { it.owner == ElementId(9001) }
+        assertTrue("stem up, so the tie curves down", tie.height > 0)
+        assertTrue("the tie crosses the barline", tie.x1 < l.measures[0].right && tie.x2 > l.measures[1].left)
+        val slur = curves.single { it.owner == ElementId(9002) }
+        assertTrue("mixed stems: slur above", slur.height < 0)
+        // It clears the C5 between its ends.
+        val mid = (slur.y1 + slur.y2) / 2 + slur.height * 0.75
+        assertTrue(mid < 1.0)
+    }
+
+    @Test fun `grace notes are small, before their note, with a slash for an acciaccatura`() {
+        var s = score(listOf(listOf(p(Step.C, 5)) to Duration(DurationType.WHOLE)))
+        val target = s.chords()[0]
+        s = AddGrace(target.id, p(Step.D, 5), GraceType.ACCIACCATURA, ElementId(9003), ElementId(9004)).apply(s)
+        val l = StaffLayout().layout(s)
+        val grace = l.items.filterIsInstance<GlyphItem>().single { it.owner == ElementId(9004) }
+        val main = l.glyphs(Glyph.NOTEHEAD_WHOLE).single()
+        assertTrue(grace.size < 1.0)
+        assertTrue(grace.x < main.x)
+        assertTrue(l.items.filterIsInstance<LineItem>().any { it.owner == ElementId(9003) && it.x1 != it.x2 && it.y1 != it.y2 })
+        assertEquals("Measure 1, beat 1, grace note, D 5", l.hits.first { it.id == ElementId(9003) }.description)
+    }
+
+    @Test fun `every drawn position gets a cursor column`() {
+        val l = StaffLayout().layout(score(listOf(listOf(p(Step.G, 4)) to q, listOf(p(Step.G, 4)) to q, listOf(p(Step.G, 4)) to Duration(DurationType.HALF))))
+        assertEquals(3, l.columns.size)
+        assertEquals(l.columns.sortedBy { it.x }, l.columns)
     }
 }

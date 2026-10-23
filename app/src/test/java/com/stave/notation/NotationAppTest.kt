@@ -106,7 +106,33 @@ class NotationAppTest {
         return s
     }
 
+    /** Phase 2 engraving: beams (sloped, flat, secondary, hooks), tuplet numbers and brackets, ties, slurs, grace notes. */
+    private fun phrasing(): Score {
+        val ids = IdSource.counter()
+        var s = Scores.singleStaff(ids, ScoreInfo("Phrasing"), key = KeySignature(1), time = TimeSignature(4, 4), measures = 4)
+        val staff = s.parts[0].staves[0].id
+        fun c(d: Duration, vararg p: Pitch): Chord = Chord(ids.next(), d, p.map { Note(ids.next(), it) })
+        fun d(t: DurationType, dots: Int = 0) = Duration(t, dots)
+        fun g(st: Step, o: Int, a: Int = 0) = Pitch(st, a, o)
+        val e = d(DurationType.EIGHTH); val s16 = d(DurationType.N16)
+        val t = Tuplet(ids.next(), 3, 2, DurationType.EIGHTH)
+        val qt = Tuplet(ids.next(), 3, 2, DurationType.QUARTER)
+        val b1 = listOf(c(e, g(Step.D, 4)), c(e, g(Step.F, 4, 1)), c(e, g(Step.A, 4)), c(e, g(Step.D, 5)), c(s16, g(Step.B, 5)), c(s16, g(Step.A, 5)), c(s16, g(Step.G, 5)), c(s16, g(Step.F, 5, 1)), c(d(DurationType.EIGHTH, 1), g(Step.E, 5)), c(s16, g(Step.D, 5)))
+        val b2 = listOf(c(d(DurationType.HALF), g(Step.G, 4), g(Step.B, 4)), c(d(DurationType.QUARTER), g(Step.G, 4), g(Step.B, 4)), c(Duration(DurationType.EIGHTH, tuplet = t), g(Step.C, 5)), c(Duration(DurationType.EIGHTH, tuplet = t), g(Step.E, 5)), c(Duration(DurationType.EIGHTH, tuplet = t), g(Step.C, 5)))
+        val b3 = listOf(c(Duration(DurationType.QUARTER, tuplet = qt), g(Step.B, 4)), c(Duration(DurationType.QUARTER, tuplet = qt), g(Step.A, 4)), c(Duration(DurationType.QUARTER, tuplet = qt), g(Step.G, 4)), c(d(DurationType.HALF), g(Step.G, 4)))
+        val b4 = listOf(c(d(DurationType.WHOLE), g(Step.G, 4)))
+        listOf(b1, b2, b3, b4).forEachIndexed { m, ev -> s = SetVoice(staff, m, 0, ev).apply(s) }
+        s = com.stave.notation.model.AddSlur(ids.next(), b1[0].id, b1[3].id).apply(s)
+        s = com.stave.notation.model.AddSlur(ids.next(), b1[4].id, b1[9].id).apply(s)
+        b2[0].notes.forEach { n -> s = com.stave.notation.model.ToggleTie(n.id, ids.next()).apply(s) }
+        s = com.stave.notation.model.ToggleTie(b3[3].notes[0].id, ids.next()).apply(s)
+        s = com.stave.notation.model.AddGrace(b3[0].id, g(Step.C, 5), com.stave.notation.model.GraceType.ACCIACCATURA, ids.next(), ids.next()).apply(s)
+        s = com.stave.notation.model.AddGrace(b4[0].id, g(Step.A, 4), com.stave.notation.model.GraceType.APPOGGIATURA, ids.next(), ids.next()).apply(s)
+        return s
+    }
+
     @Test fun `engraving goldens`() {
+        engrave(phrasing()).captureRoboImage("src/test/goldens/notation/phrasing.png")
         engrave(Samples.odeToJoy(IdSource.counter())).captureRoboImage("src/test/goldens/notation/ode-to-joy.png")
         engrave(specimen()).captureRoboImage("src/test/goldens/notation/specimen.png")
         val bass = Scores.singleStaff(IdSource.counter(), ScoreInfo("Clefs"), clef = Clef.BASS, key = KeySignature(5), time = TimeSignature.COMMON, measures = 2)

@@ -8,8 +8,10 @@ import android.graphics.Typeface
 import android.util.LruCache
 import androidx.core.content.res.ResourcesCompat
 import com.stave.R
+import com.stave.notation.engrave.CurveItem
 import com.stave.notation.engrave.GlyphItem
 import com.stave.notation.engrave.LineItem
+import com.stave.notation.engrave.PolygonItem
 import com.stave.notation.engrave.SystemLayout
 import com.stave.notation.engrave.TextFace
 import com.stave.notation.engrave.TextItem
@@ -32,6 +34,7 @@ class SystemPainter(context: Context) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.BUTT }
     private val words = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shape = Path()
 
     /** Glyph outlines keyed by codepoint and size (in tenths of a pixel). */
     private val paths = object : LruCache<Long, Path>(600) {}
@@ -88,6 +91,23 @@ class SystemPainter(context: Context) {
                         originX + (item.x2 * space).toFloat(), originY + (item.y2 * space).toFloat(), stroke,
                     )
                 }
+                is PolygonItem -> {
+                    if (item.points.maxOf { it.first } < left || item.points.minOf { it.first } > right) continue
+                    fill.color = color
+                    shape.rewind()
+                    item.points.forEachIndexed { i, (x, y) ->
+                        val px = originX + (x * space).toFloat(); val py = originY + (y * space).toFloat()
+                        if (i == 0) shape.moveTo(px, py) else shape.lineTo(px, py)
+                    }
+                    shape.close()
+                    canvas.drawPath(shape, fill)
+                }
+                is CurveItem -> {
+                    if (maxOf(item.x1, item.x2) < left || minOf(item.x1, item.x2) > right) continue
+                    fill.color = color
+                    drawCurve(item, originX, originY, space)
+                    canvas.drawPath(shape, fill)
+                }
                 is TextItem -> {
                     if (item.x > right || item.x + item.text.length * item.size < left) continue
                     words.color = color
@@ -102,5 +122,22 @@ class SystemPainter(context: Context) {
                 }
             }
         }
+    }
+
+    /**
+     * A tie or slur as a filled crescent: an outer cubic from end to end with its controls a third
+     * of the way in, raised by the curve's height, and an inner one back, raised a little less, so
+     * the ink is [CurveItem.thickness] thick in the middle and tapers to a point at each end.
+     */
+    private fun drawCurve(c: CurveItem, ox: Float, oy: Float, space: Float) {
+        fun px(x: Double) = ox + (x * space).toFloat()
+        fun py(y: Double) = oy + (y * space).toFloat()
+        val dx = c.x2 - c.x1; val dy = c.y2 - c.y1
+        val inner = c.height - Math.signum(c.height) * c.thickness * 4 / 3
+        shape.rewind()
+        shape.moveTo(px(c.x1), py(c.y1))
+        shape.cubicTo(px(c.x1 + dx / 3), py(c.y1 + dy / 3 + c.height), px(c.x1 + 2 * dx / 3), py(c.y1 + 2 * dy / 3 + c.height), px(c.x2), py(c.y2))
+        shape.cubicTo(px(c.x1 + 2 * dx / 3), py(c.y1 + 2 * dy / 3 + inner), px(c.x1 + dx / 3), py(c.y1 + dy / 3 + inner), px(c.x1), py(c.y1))
+        shape.close()
     }
 }
