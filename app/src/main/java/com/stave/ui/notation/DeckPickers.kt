@@ -406,7 +406,7 @@ private fun LyricsChoices(score: Score, e: EditorState, a: DeckActions, close: (
                 else -> field = v
             }
         },
-        label = { Text("Syllable — space for the next note, - mid-word") },
+        label = { Text("Syllable (space: next note)") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth().focusRequester(focus),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, imeAction = ImeAction.Next),

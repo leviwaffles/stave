@@ -265,6 +265,10 @@ pause for review. **No control appears before it works end to end.**
   (pickup, irregular, additive), barlines, repeats/voltas/jumps, tempo, text, lyrics (verses,
   hyphens, extenders), chord symbols (parse/validate/transpose), rehearsal marks, insert/delete
   measures; cut/copy/paste, transpose, swap voices, flip, reset layout.
+- **Done 2026-10-23.** R4–R6 on the deck (portrait 6 rows, tablet 4, landscape second rail), pickers
+  in the deck's place, a selection toolbar in Select mode. Rebarring on meter/pickup changes, paste-to-fit
+  (×½, ×2, ×¼, ×4), transpose chromatic/diatonic/with keys. Not yet: ottava, pedal, glissando,
+  phrasing slurs, two-note tremolo, manual beam break/join, mid-bar clef changes (later phases).
 
 ### Phase 4 — Engraving quality
 - Page view, Knuth–Plass line breaking, manual breaks, collision avoidance, beam slants, slur/tie

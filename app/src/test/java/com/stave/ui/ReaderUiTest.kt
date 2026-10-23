@@ -197,7 +197,10 @@ class ReaderUiTest {
             moveTo(Offset(width * 0.7f, height * 0.4f))
             up()
         }
-        compose.waitUntil(10_000) { marks(id).size == 1 }
+        // Poll while running the main looper: the save is a view-model coroutine, which compose.waitUntil
+        // doesn't always drive once other test classes have run in the same JVM.
+        val until = System.currentTimeMillis() + 10_000
+        while (marks(id).size != 1) { check(System.currentTimeMillis() < until) { "stroke not saved" }; org.robolectric.shadows.ShadowLooper.idleMainLooper(); Thread.sleep(20) }
         assertEquals(0, vm.shownPage.value) // drawing never turns the page
         shot("annotate")
         compose.onNodeWithContentDescription("Undo").performClick()

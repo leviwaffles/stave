@@ -132,7 +132,7 @@ internal fun NotationContent(ui: NotationUi, viewModel: NotationViewModel?, mess
                             is NotationUi.Ready -> EditableScore(s, viewModel, paper)
                         }
                     }
-                    if (ready != null && viewModel != null && editing && ready.editor.mode == InputMode.SELECT) {
+                    if (ready != null && viewModel != null && editing && ready.editor.mode == InputMode.SELECT && picker == null) {
                         SelectionTools(ready.editor, viewModel, { picker = Picker.TRANSPOSE }, Modifier.align(Alignment.TopCenter))
                     }
                     MessageBubble(message, Modifier.align(Alignment.BottomCenter).padding(12.dp))
