@@ -74,3 +74,12 @@ data class SystemLayout(
     val top: Double,
     val bottom: Double,
 )
+
+/** The same drawing moved [dx] spaces to the right. */
+fun Drawable.shifted(dx: Double): Drawable = when (this) {
+    is GlyphItem -> copy(x = x + dx)
+    is LineItem -> copy(x1 = x1 + dx, x2 = x2 + dx)
+    is PolygonItem -> copy(points = points.map { (x, y) -> (x + dx) to y })
+    is CurveItem -> copy(x1 = x1 + dx, x2 = x2 + dx)
+    is TextItem -> copy(x = x + dx)
+}

@@ -31,6 +31,10 @@ import com.stave.notation.model.SetText
 import com.stave.notation.model.SetTimeSignature
 import com.stave.notation.model.SetTremolo
 import com.stave.notation.model.Slur
+import com.stave.notation.model.ScoreInfo
+import com.stave.notation.model.ScoreStyle
+import com.stave.notation.model.SetScoreInfo
+import com.stave.notation.model.SetStyle
 import com.stave.notation.model.StemDirection
 import com.stave.notation.model.Step
 import com.stave.notation.model.SwapVoices
@@ -683,6 +687,25 @@ class EditorSession(
     fun measureInfo(label: String, change: (MeasureInfo) -> MeasureInfo): Effect {
         val m = focusMeasure()
         return if (run(SetMeasureInfo(m, change(score.measures[m]), label))) Effect.NONE else failed()
+    }
+
+    /** Page and spacing style; quick changes in a row (a slider) make one undo step. */
+    fun style(style: ScoreStyle): Effect = if (run(SetStyle(style), "style")) Effect.NONE else failed()
+
+    fun scoreInfo(info: ScoreInfo): Effect = if (run(SetScoreInfo(info), "info")) Effect.NONE else failed()
+
+    /** Toggles a system (or page) break after the last selected bar, or the bar at the cursor. */
+    fun toggleBreak(page: Boolean): Effect {
+        val m = selectedMeasures().maxOrNull() ?: focusMeasure()
+        val info = score.measures[m]
+        val changed = if (page) info.copy(pageBreak = !info.pageBreak, systemBreak = false) else info.copy(systemBreak = !info.systemBreak, pageBreak = false)
+        return if (run(SetMeasureInfo(m, changed, if (page) "Page break" else "System break"))) Effect.NONE else failed()
+    }
+
+    /** Whether the bar the break buttons act on has a system or page break after it. */
+    fun breakAt(): Pair<Boolean, Boolean> {
+        val m = selectedMeasures().maxOrNull() ?: focusMeasure()
+        return score.measures[m].systemBreak to score.measures[m].pageBreak
     }
 
     /** The next unused rehearsal letter (A, B, … Z, then AA). */

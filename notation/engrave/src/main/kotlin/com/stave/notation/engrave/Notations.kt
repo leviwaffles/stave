@@ -80,6 +80,13 @@ private fun farGlyph(m: Mark, above: Boolean) = when (m) {
  * tremolo strokes across the stem; an arpeggio line before the chord; a breath mark after it.
  */
 internal fun drawChordMarks(out: Builder, g: ChordGeom) {
+    val before = out.items.size
+    drawMarksOf(out, g)
+    val boxes = out.items.subList(before, out.items.size).mapNotNull { StaffLayout.inkBox(it) }
+    if (boxes.isNotEmpty()) out.markExtents[g.chord.id] = boxes.minOf { it.top } to boxes.maxOf { it.bottom }
+}
+
+private fun drawMarksOf(out: Builder, g: ChordGeom) {
     val c = g.chord
     val above = if (g.multiVoice) g.voice % 2 == 0 else !g.stemUp
     val hasStem = c.duration.type.hasStem
@@ -132,8 +139,19 @@ internal fun drawChordMarks(out: Builder, g: ChordGeom) {
 }
 
 /** The marks around the music that need the whole system placed first. */
-internal class Notations(private val out: Builder, private val score: Score, private val staff: Staff, private val spans: List<MeasureSpan>) {
-    private val eventIds: Set<ElementId> = staff.measures.flatMap { m -> m.voices.flatMap { v -> v.events.map { it.id } } }.toSet()
+internal class Notations(
+    private val out: Builder,
+    private val score: Score,
+    private val staff: Staff,
+    private val spans: List<MeasureSpan>,
+    private val range: IntRange = 0 until score.measureCount,
+) {
+    /** Events in this system's bars. */
+    private val eventIds: Set<ElementId> = range.flatMap { m -> staff.measures[m].voices.flatMap { v -> v.events.map { it.id } } }.toSet()
+    private val allEvents: Set<ElementId> = staff.measures.flatMap { m -> m.voices.flatMap { v -> v.events.map { it.id } } }.toSet()
+    private fun span(m: Int) = spans.firstOrNull { it.index == m }
+    private val lineStart get() = (spans.firstOrNull()?.contentLeft ?: 0.0) - 0.3
+    private val lineEnd get() = (spans.lastOrNull()?.right ?: 0.0) - 0.4
 
     fun draw() {
         drawLyrics()
@@ -231,7 +249,7 @@ internal class Notations(private val out: Builder, private val score: Score, pri
     /** Dynamics, hairpins and expression text share one line below the staff (and any lyrics). */
     private fun drawBelow() {
         val dynamics = score.markings.filterIsInstance<Dynamic>().filter { it.event in eventIds }
-        val hairpins = score.spanners.filterIsInstance<Hairpin>().filter { it.from in eventIds && it.to in eventIds }
+        val hairpins = score.spanners.filterIsInstance<Hairpin>().filter { (it.from in eventIds || it.to in eventIds) && it.from in allEvents && it.to in allEvents }
         val expressions = score.markings.filterIsInstance<TextMark>().filter { it.event in eventIds && it.kind == TextKind.EXPRESSION }
         if (dynamics.isEmpty() && hairpins.isEmpty() && expressions.isEmpty()) return
         val baseline = max(4.0 + 3.0, inkBottom(Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY) + 2.0)
@@ -245,8 +263,9 @@ internal class Notations(private val out: Builder, private val score: Score, pri
             extents[d.event] = (x + g.sw.x) to (x + g.ne.x)
         }
         hairpins.forEach { h ->
-            val start = extents[h.from]?.second?.plus(0.5) ?: out.eventX[h.from] ?: return@forEach
-            val end = extents[h.to]?.first?.minus(0.5) ?: ((out.eventRight[h.to] ?: return@forEach) + 0.4)
+            // A hairpin crossing a line break is drawn to (or from) the edge of this line.
+            val start = extents[h.from]?.second?.plus(0.5) ?: out.eventX[h.from] ?: lineStart
+            val end = extents[h.to]?.first?.minus(0.5) ?: out.eventRight[h.to]?.plus(0.4) ?: lineEnd
             if (end - start < 1.0) return@forEach
             val y = baseline - 0.55
             val open = 0.5
@@ -321,7 +340,7 @@ internal class Notations(private val out: Builder, private val score: Score, pri
     /** Repeat endings, jumps, segno and coda signs, repeat counts and rehearsal marks. */
     private fun drawMeasureMarks() {
         score.measures.forEachIndexed { m, info ->
-            val span = spans.getOrNull(m) ?: return@forEachIndexed
+            val span = span(m) ?: return@forEachIndexed
             info.marker?.let { marker ->
                 val g = if (marker == Marker.SEGNO) Glyph.SEGNO else Glyph.CODA
                 val x = span.contentLeft + 0.3
@@ -343,7 +362,7 @@ internal class Notations(private val out: Builder, private val score: Score, pri
                 out.items += TextItem(text, x, min(-1.0, inkTop(x, span.right) - 0.4), 1.5, TextFace.PLAIN)
             }
             info.volta?.let { v ->
-                val last = spans[min(m + v.length - 1, spans.size - 1)]
+                val last = span(min(m + v.length - 1, range.last)) ?: spans.last()
                 val x1 = span.left + 0.3
                 val x2 = last.right - 0.4
                 val y = min(-2.4, inkTop(x1, x2) - 0.8) - 1.4

@@ -197,7 +197,30 @@ class NotationAppTest {
         return s
     }
 
+    /** A page as page view shows it, at [space] pixels per staff space. */
+    private fun page(score: Score, index: Int = 0, space: Float = 8f): Bitmap {
+        val paged = com.stave.notation.engrave.PageLayout(StaffLayout()).layout(score)
+        val p = paged.pages[index]
+        return Bitmap.createBitmap((p.width * space).toInt(), (p.height * space).toInt(), Bitmap.Config.ARGB_8888).also { bmp ->
+            SystemPainter(env.context).paintPage(Canvas(bmp), p, 0f, 0f, space, Color.BLACK, Color.WHITE)
+        }
+    }
+
+    /** The breadth specimen, repeated so it fills a page: line breaking, justification, a page of systems. */
+    private fun longBreadth(): Score {
+        var s = breadth()
+        val bars = s.measureCount
+        val all = s.parts[0].staves[0].measures.flatMapIndexed { m, c -> c.voice(0).events.filter { !it.isGrace }.map { it.id } }
+        repeat(5) {
+            val frag = com.stave.notation.model.Fragment.copy(s, all)
+            s = com.stave.notation.model.Paste(s.parts[0].staves[0].id, 0, com.stave.notation.model.Timeline.total(s), frag, IdSource.counter(900_000L + it * 10_000L).next()).apply(s)
+        }
+        return s.copy(info = s.info.copy(title = "Breadth", subtitle = "a page of everything", composer = "Stave tests", lyricist = "Words: anon."))
+    }
+
     @Test fun `engraving goldens`() {
+        page(longBreadth()).captureRoboImage("src/test/goldens/notation/page-breadth.png")
+        page(Samples.odeToJoy(IdSource.counter())).captureRoboImage("src/test/goldens/notation/page-ode.png")
         engrave(phrasing()).captureRoboImage("src/test/goldens/notation/phrasing.png")
         engrave(breadth()).captureRoboImage("src/test/goldens/notation/breadth.png")
         engrave(Samples.odeToJoy(IdSource.counter())).captureRoboImage("src/test/goldens/notation/ode-to-joy.png")

@@ -36,7 +36,13 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.ViewWeek
+import androidx.compose.material.icons.automirrored.outlined.WrapText
+import androidx.compose.material.icons.outlined.InsertPageBreak
 import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.Flip
 import androidx.compose.material.icons.outlined.Repeat
@@ -48,6 +54,8 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -120,7 +128,11 @@ internal fun NotationContent(ui: NotationUi, viewModel: NotationViewModel?, mess
     BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding().imePadding()) {
         val metrics = DeckMetrics.of(maxWidth.value, maxHeight.value)
         Column(Modifier.fillMaxSize()) {
-            TopBar(ready, viewModel, onBack)
+            var setup by remember { mutableStateOf(false) }
+            TopBar(ready, viewModel, onBack) { setup = true }
+            if (setup && ready != null && viewModel != null) {
+                ScoreSetupSheet(ready.score.info, ready.score.style, onInfo = viewModel::setScoreInfo, onStyle = viewModel::setStyle, onDismiss = { setup = false })
+            }
             val score: @Composable (Modifier) -> Unit = { m ->
                 Box(m.background(paper)) {
                     AnimatedContent(ui, contentKey = { it::class }, transitionSpec = { fadeIn(StaveMotion.calm()) togetherWith fadeOut(StaveMotion.snappy()) }, label = "score") { s ->
@@ -188,11 +200,20 @@ private fun EditableScore(s: NotationUi.Ready, vm: NotationViewModel?, paper: Co
             onDragEnd = { vm.endDrag() },
         )
     } else null
-    ScoreView(s.layout, paper = paper, ink = StavePalette.Ink, highlighted = if (s.editing) s.editor.highlighted else emptySet(), accent = accent, editing = editing)
+    val scene = remember(s.layout, s.pages) { s.pages?.let { ScoreScene.pages(it) } ?: ScoreScene.continuous(s.layout) }
+    // Page view: white pages on a darker desk. Continuous view: the music straight on the paper colour.
+    val dark = StaveTheme.colors.isDark
+    val pagePaper = if (dark) Color(0xFFEDEBE3) else Color.White
+    val desk = if (dark) Color(0xFF3A3936) else Color(0xFFE4E1D6)
+    ScoreView(
+        scene, paper = if (s.pageView) pagePaper else paper, ink = StavePalette.Ink,
+        highlighted = if (s.editing) s.editor.highlighted else emptySet(), accent = accent, editing = editing,
+        desk = if (s.pageView) desk else paper,
+    )
 }
 
 @Composable
-private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, onBack: () -> Unit) {
+private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, onBack: () -> Unit, onSetup: () -> Unit) {
     val haptics = rememberHaptics()
     val editing = ready?.editing == true
     Row(Modifier.fillMaxWidth().height(BarHeight), verticalAlignment = Alignment.CenterVertically) {
@@ -235,6 +256,26 @@ private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, onBack: () 
                         color = if (insert) StaveTheme.colors.accent else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+            if (editing) {
+                // The edit bar is full: page view and setup live in a menu.
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    BarIcon(Icons.Outlined.MoreVert, "More options") { menu = true }
+                    DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (ready.pageView) "Show as one long line" else "Show as pages") },
+                            leadingIcon = { Icon(if (ready.pageView) Icons.Outlined.ViewWeek else Icons.Outlined.Description, null) },
+                            onClick = { menu = false; vm.setPageView(!ready.pageView) },
+                        )
+                        DropdownMenuItem(text = { Text("Score setup") }, leadingIcon = { Icon(Icons.Outlined.Tune, null) }, onClick = { menu = false; onSetup() })
+                    }
+                }
+            } else {
+                BarIcon(Icons.Outlined.Description, "Page view", toggled = ready.pageView, state = if (ready.pageView) "on: the score is shown as pages" else "off: one long line") {
+                    haptics.toggle(!ready.pageView); vm.setPageView(!ready.pageView)
+                }
+                BarIcon(Icons.Outlined.Tune, "Score setup", onClick = onSetup)
             }
             BarIcon(
                 if (editing) Icons.Outlined.MenuBook else Icons.Outlined.Edit,
@@ -300,6 +341,12 @@ private fun SelectionTools(e: com.stave.ui.notation.editor.EditorState, vm: Nota
         Tool(Icons.Outlined.SwapHoriz, "Swap voices 1 and 2", true) { vm.swapVoices() },
         Tool(Icons.Outlined.Flip, "Flip stems, ties and slurs", true) { vm.flip() },
         Tool(Icons.Outlined.RestartAlt, "Reset to automatic layout", true) { vm.resetLayout() },
+        vm.breakAt().let { (system, page) ->
+            Tool(Icons.AutoMirrored.Outlined.WrapText, if (system) "Remove the line break after this bar" else "Start a new line after this bar", true) { vm.toggleBreak(false) }
+        },
+        vm.breakAt().let { (_, page) ->
+            Tool(Icons.Outlined.InsertPageBreak, if (page) "Remove the page break after this bar" else "Start a new page after this bar", true) { vm.toggleBreak(true) }
+        },
     )
     Row(
         modifier

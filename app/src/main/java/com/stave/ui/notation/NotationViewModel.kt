@@ -8,6 +8,9 @@ import com.stave.data.audio.NotePreview
 import com.stave.data.notation.NotationRepository
 import com.stave.data.settings.SettingsStore
 import com.stave.domain.repository.ScoreRepository
+import com.stave.notation.engrave.LayoutStyle
+import com.stave.notation.engrave.PageLayout
+import com.stave.notation.engrave.PagedScore
 import com.stave.notation.engrave.StaffLayout
 import com.stave.notation.engrave.SystemLayout
 import com.stave.notation.model.Clef
@@ -29,6 +32,8 @@ import com.stave.notation.model.JournalEntry
 import com.stave.notation.model.NewerFormatException
 import com.stave.notation.model.Pitch
 import com.stave.notation.model.Score
+import com.stave.notation.model.ScoreInfo
+import com.stave.notation.model.ScoreStyle
 import com.stave.notation.model.TupletSpec
 import com.stave.ui.notation.editor.EditListener
 import com.stave.ui.notation.editor.EditorSession
@@ -62,7 +67,11 @@ sealed interface NotationUi {
         val editor: EditorState,
         /** Edit shows the Input Deck; Read is the score alone. */
         val editing: Boolean,
-    ) : NotationUi
+        /** Page view: the score on pages (null in continuous view). */
+        val pages: PagedScore? = null,
+    ) : NotationUi {
+        val pageView: Boolean get() = pages != null
+    }
     data class Failed(val message: String) : NotationUi
 }
 
@@ -77,7 +86,7 @@ class NotationViewModel @AssistedInject constructor(
     private val scores: ScoreRepository,
     private val notation: NotationRepository,
     private val preview: NotePreview,
-    settings: SettingsStore,
+    private val settings: SettingsStore,
 ) : ViewModel(), EditListener, DeckActions {
     @AssistedFactory
     interface Factory { fun create(scoreId: Long): NotationViewModel }
@@ -104,9 +113,13 @@ class NotationViewModel @AssistedInject constructor(
     private var sinceSnapshot = 0
     private var idleSave: Job? = null
 
-    private val engraver = StaffLayout()
+    // The engraver keeps a cache of laid-out bars; a new one is made when note spacing changes.
+    private var engraver = StaffLayout()
+    private var engraverSpacing = 1.0
+    private var pageView = false
     private var layoutJob: Job? = null
-    private var laidOut: Pair<Score, SystemLayout>? = null
+    private class LaidOut(val score: Score, val layout: SystemLayout, val pages: PagedScore?)
+    private var laidOut: LaidOut? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) { for (save in saves) runCatching { save() }.onFailure { Log.w(TAG, "save failed", it) } }
@@ -115,6 +128,7 @@ class NotationViewModel @AssistedInject constructor(
                 soundOn = s.notePreview
                 preview.a4 = s.a4.toFloat()
                 syncPreview()
+                if (s.notationPageView != pageView) { pageView = s.notationPageView; laidOut = null; publish() }
             }
         }
         viewModelScope.launch {
@@ -215,6 +229,26 @@ class NotationViewModel @AssistedInject constructor(
     fun flip() = act { it.flip() }
     fun resetLayout() = act { it.resetLayout() }
     fun selectStaff() = act { it.selectStaff() }
+    fun toggleBreak(page: Boolean) = act { it.toggleBreak(page) }
+    fun breakAt(): Pair<Boolean, Boolean> = session?.breakAt() ?: (false to false)
+    fun setStyle(style: ScoreStyle) = act { it.style(style) }
+
+    /** Page view or one long line; remembered for every composed score. */
+    fun setPageView(on: Boolean) { viewModelScope.launch { settings.update { it.copy(notationPageView = on) } } }
+
+    /** Title, composer and the rest. The library shows the same title and composer. */
+    fun setScoreInfo(info: ScoreInfo) {
+        act { it.scoreInfo(info) }
+        title = info.title.ifBlank { "Untitled score" }
+        val e = entry ?: return
+        viewModelScope.launch {
+            val current = scores.getScore(e.id) ?: e
+            val updated = current.copy(title = title, composer = info.composer, arranger = info.arranger)
+            scores.updateScore(updated)
+            entry = updated
+        }
+        publish()
+    }
 
     /** A touch on the staff is choosing where to put a note: sound the pitch it would be. */
     fun placing(position: Fraction, step: Int) {
@@ -247,8 +281,8 @@ class NotationViewModel @AssistedInject constructor(
         val score = s.score
         val editor = s.state
         val cached = laidOut
-        if (cached != null && cached.first === score) {
-            _ui.value = NotationUi.Ready(title, score, cached.second, editor, editing)
+        if (cached != null && cached.score === score && (cached.pages != null) == pageView) {
+            _ui.value = NotationUi.Ready(title, score, cached.layout, editor, editing, cached.pages)
             return
         }
         // The buttons answer at once; the music follows when its layout is ready (a few ms).
@@ -256,9 +290,21 @@ class NotationViewModel @AssistedInject constructor(
         layoutJob?.cancel()
         layoutJob = viewModelScope.launch {
             var layoutMs = 0L
-            val layout = withContext(Dispatchers.Default) { val t = SystemClock.uptimeMillis(); engraver.layout(score).also { layoutMs = SystemClock.uptimeMillis() - t } }
-            laidOut = score to layout
-            _ui.value = NotationUi.Ready(title, score, layout, s.state, editing)
+            if (score.style.spacing != engraverSpacing) {
+                engraverSpacing = score.style.spacing
+                engraver = StaffLayout(LayoutStyle(quarterSpace = 3.0 * engraverSpacing))
+            }
+            val pages = pageView
+            val eng = engraver
+            val (layout, paged) = withContext(Dispatchers.Default) {
+                val t = SystemClock.uptimeMillis()
+                val l = eng.layout(score)
+                val p = if (pages) PageLayout(eng).layout(score) else null
+                layoutMs = SystemClock.uptimeMillis() - t
+                l to p
+            }
+            laidOut = LaidOut(score, layout, paged)
+            _ui.value = NotationUi.Ready(title, score, layout, s.state, editing, paged)
             if (started > 0) Log.d(TAG, "edit to layout: ${SystemClock.uptimeMillis() - started} ms (edit $lastEditMs, layout $layoutMs)")
         }
     }

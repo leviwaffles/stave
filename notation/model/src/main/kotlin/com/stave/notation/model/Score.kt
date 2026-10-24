@@ -169,6 +169,10 @@ data class MeasureInfo(
     val marker: Marker? = null,
     /** Rehearsal mark at the start of this bar ("A", "12"). */
     val rehearsal: String? = null,
+    /** Page view starts a new system after this bar. */
+    val systemBreak: Boolean = false,
+    /** Page view starts a new page after this bar. */
+    val pageBreak: Boolean = false,
 )
 
 @Serializable
@@ -212,6 +216,8 @@ data class Score(
     val spanners: List<Spanner> = emptyList(),
     /** Dynamics, text and chord symbols, each attached to an event. */
     val markings: List<Marking> = emptyList(),
+    /** Page layout: paper, staff size, spacing. */
+    val style: ScoreStyle = ScoreStyle(),
 ) {
     init {
         require(measures.isNotEmpty()) { "A score has at least one measure" }

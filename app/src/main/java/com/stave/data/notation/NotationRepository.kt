@@ -11,6 +11,7 @@ import com.stave.R
 import com.stave.data.files.FileStore
 import com.stave.domain.model.SourceType
 import com.stave.domain.repository.ScoreRepository
+import com.stave.notation.engrave.PageLayout
 import com.stave.notation.engrave.StaffLayout
 import com.stave.notation.model.DocumentStore
 import com.stave.notation.model.IdSource
@@ -116,40 +117,13 @@ class NotationRepository @Inject constructor(
      * at bar lines into rows. Older thumbnails in the folder are removed.
      */
     private fun thumbnail(dir: File, score: Score): File {
-        val w = 600; val h = 800
+        // Page 1 as page view shows it, scaled to the library's 600-wide thumbnails (cropped at 4:3).
+        val page = PageLayout(StaffLayout()).layout(score).pages.first()
+        val w = 600
+        val space = (w / page.width).toFloat()
+        val h = minOf(800, (page.height * space).toInt())
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        c.drawColor(Color.WHITE)
-        val space = 7f
-        val margin = 30f
-        var y = 70f
-        val title = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.BLACK
-            textSize = 30f
-            textAlign = Paint.Align.CENTER
-            typeface = ResourcesCompat.getFont(context, R.font.ibmplexmono_semibold) ?: Typeface.MONOSPACE
-        }
-        c.drawText(score.info.title.ifBlank { "Untitled score" }.take(28), w / 2f, y, title)
-        if (score.info.composer.isNotBlank()) {
-            title.textSize = 18f; title.textAlign = Paint.Align.RIGHT
-            c.drawText(score.info.composer.take(36), w - margin, y + 34, title)
-        }
-        y += 90f
-        val layout = StaffLayout().layout(score)
-        val rowWidth = (w - 2 * margin) / space
-        var startSpace = 0.0
-        val rowHeight = ((layout.bottom - layout.top) + 3) * space
-        val musicEnd = layout.measures.last().right - 0.01
-        while (y + rowHeight < h && startSpace < musicEnd) {
-            // End each row at the last bar line that fits.
-            val end = layout.measures.lastOrNull { it.right - startSpace <= rowWidth }?.right?.takeIf { it > startSpace } ?: (startSpace + rowWidth)
-            c.save()
-            c.clipRect(margin - 2, y - 20 * space, margin + ((end - startSpace) * space).toFloat() + 2, y + 20 * space)
-            painter.paint(c, layout, margin - (startSpace * space).toFloat(), y - (layout.top * space).toFloat(), space, Color.BLACK)
-            c.restore()
-            y += rowHeight.toFloat()
-            startSpace = end
-        }
+        painter.paintPage(Canvas(bmp), page, 0f, 0f, space, Color.BLACK, Color.WHITE)
         dir.listFiles { f -> f.name.startsWith("thumb") }?.forEach { it.delete() }
         val out = File(dir, "thumb-${System.currentTimeMillis()}.jpg")
         out.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }

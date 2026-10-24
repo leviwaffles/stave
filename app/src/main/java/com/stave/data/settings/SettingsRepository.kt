@@ -57,6 +57,8 @@ data class AppSettings(
     val pageTextVersion: Int = 0,
     /** Notes sound briefly as they are entered in the notation editor. */
     val notePreview: Boolean = true,
+    /** Composed scores show as pages rather than one long line. */
+    val notationPageView: Boolean = false,
 )
 
 interface SettingsStore {
@@ -101,6 +103,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext context: Contex
         val trackPractice = booleanPreferencesKey("track_practice")
         val pageTextVersion = intPreferencesKey("page_text_version")
         val notePreview = booleanPreferencesKey("note_preview")
+        val notationPageView = booleanPreferencesKey("notation_page_view")
     }
 
     override val settings: Flow<AppSettings> = store.data.map(::read).distinctUntilChanged()
@@ -146,6 +149,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext context: Contex
             trackPractice = p[Keys.trackPractice] ?: d.trackPractice,
             pageTextVersion = p[Keys.pageTextVersion] ?: d.pageTextVersion,
             notePreview = p[Keys.notePreview] ?: d.notePreview,
+            notationPageView = p[Keys.notationPageView] ?: d.notationPageView,
         )
     }
 
@@ -181,6 +185,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext context: Contex
         p[Keys.trackPractice] = s.trackPractice
         p[Keys.pageTextVersion] = s.pageTextVersion
         p[Keys.notePreview] = s.notePreview
+        p[Keys.notationPageView] = s.notationPageView
     }
 }
 

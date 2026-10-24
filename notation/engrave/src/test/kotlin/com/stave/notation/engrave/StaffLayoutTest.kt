@@ -242,4 +242,42 @@ class StaffLayoutTest {
         assertEquals(3, l.columns.size)
         assertEquals(l.columns.sortedBy { it.x }, l.columns)
     }
+
+    @Test fun `voices a second apart sit side by side, and rests keep clear of the other voice`() {
+        var s = score(listOf(listOf(p(Step.C, 5)) to Duration(DurationType.WHOLE)))
+        val staff = s.parts[0].staves[0].id
+        val low = Chord(ids.next(), q, listOf(Note(ids.next(), p(Step.B, 4))))
+        val rest = Rest(ids.next(), q)
+        s = SetVoice(staff, 0, 1, listOf(low, Chord(ids.next(), Duration(DurationType.HALF, 1), listOf(Note(ids.next(), p(Step.A, 4)))))).apply(s)
+        val l = StaffLayout().layout(s)
+        val c5 = l.glyphs(Glyph.NOTEHEAD_WHOLE).single()
+        val b4 = l.items.filterIsInstance<GlyphItem>().single { it.owner == low.notes[0].id }
+        assertTrue("voice 2 moves right of voice 1", b4.x > c5.x + 0.8)
+        // A voice-1 rest over high voice-2 notes goes above them.
+        var t = score(listOf(emptyList<Pitch>() to Duration(DurationType.WHOLE)))
+        val tStaff = t.parts[0].staves[0].id
+        t = SetVoice(tStaff, 0, 0, listOf(rest, Rest(ids.next(), Duration(DurationType.HALF, 1)))).apply(t)
+        t = SetVoice(tStaff, 0, 1, listOf(Chord(ids.next(), q, listOf(Note(ids.next(), p(Step.A, 5)))), Rest(ids.next(), Duration(DurationType.HALF, 1)))).apply(t)
+        val lt = StaffLayout().layout(t)
+        val restGlyph = lt.items.filterIsInstance<GlyphItem>().single { it.owner == rest.id && it.glyph == Glyph.REST_QUARTER }
+        assertTrue("rest bottom (${restGlyph.bounds.bottom}) above A5 (-0.5)", restGlyph.bounds.bottom <= -0.5 - 0.4)
+    }
+
+    @Test fun `beam slants rise in quarter spaces and never leave a thin wedge against a line`() {
+        val e = Duration(DurationType.EIGHTH)
+        listOf(listOf(Step.C, Step.E, Step.G, Step.B), listOf(Step.G, Step.F, Step.E, Step.D), listOf(Step.A, Step.C, Step.A, Step.C)).forEach { steps ->
+            val l = StaffLayout().layout(score(steps.mapIndexed { i, st -> listOf(p(st, if (st == Step.C && i > 0) 5 else 4)) to e } + listOf(listOf(p(Step.G, 4)) to Duration(DurationType.HALF))))
+            val beam = l.items.filterIsInstance<PolygonItem>().first()
+            val (a, b) = beam.points[0] to beam.points[1]
+            // The polygon reaches half a stem past each stem; the slant is set between the stems.
+            val w = b.first - a.first
+            val rise = (b.second - a.second) * (w - com.stave.notation.engrave.smufl.EngravingDefaults.stemThickness) / w
+            assertEquals("rise $rise", 0.0, (rise * 4) - kotlin.math.round(rise * 4), 0.02)
+            val edge = minOf(a.second, beam.points[3].second)
+            if (edge > -0.5 && edge < 4.5) {
+                val frac = edge - kotlin.math.floor(edge)
+                assertTrue("edge $edge leaves a wedge", kotlin.math.abs(frac - 0.25) > 1e-6 || rise != 0.0)
+            }
+        }
+    }
 }

@@ -9,6 +9,8 @@ import android.util.LruCache
 import androidx.core.content.res.ResourcesCompat
 import com.stave.R
 import com.stave.notation.engrave.CurveItem
+import com.stave.notation.engrave.Drawable
+import com.stave.notation.engrave.Page
 import com.stave.notation.engrave.GlyphItem
 import com.stave.notation.engrave.LineItem
 import com.stave.notation.engrave.PolygonItem
@@ -66,12 +68,38 @@ class SystemPainter(context: Context) {
         highlight: Int = ink,
         visibleLeft: Float = Float.NEGATIVE_INFINITY,
         visibleRight: Float = Float.POSITIVE_INFINITY,
+    ) = paintItems(canvas, layout.items, originX, originY, space, ink, highlighted, highlight, visibleLeft, visibleRight)
+
+    /**
+     * One page: white paper, its systems and its text (title, page number), with the page's
+     * top-left corner at ([originX], [originY]) pixels.
+     */
+    fun paintPage(canvas: Canvas, page: Page, originX: Float, originY: Float, space: Float, ink: Int, paper: Int, highlighted: Set<ElementId> = emptySet(), highlight: Int = ink) {
+        fill.color = paper
+        canvas.drawRect(originX, originY, originX + (page.width * space).toFloat(), originY + (page.height * space).toFloat(), fill)
+        paintItems(canvas, page.items, originX, originY, space, ink)
+        page.systems.forEach { s ->
+            paint(canvas, s.layout, originX + (s.x * space).toFloat(), originY + (s.y * space).toFloat(), space, ink, highlighted, highlight)
+        }
+    }
+
+    fun paintItems(
+        canvas: Canvas,
+        drawables: List<Drawable>,
+        originX: Float,
+        originY: Float,
+        space: Float,
+        ink: Int,
+        highlighted: Set<ElementId> = emptySet(),
+        highlight: Int = ink,
+        visibleLeft: Float = Float.NEGATIVE_INFINITY,
+        visibleRight: Float = Float.POSITIVE_INFINITY,
     ) {
         val em = space * 4
         // Culling margin: the widest things (clefs, text) reach a few spaces from their x.
         val left = (visibleLeft - originX) / space - 12
         val right = (visibleRight - originX) / space + 4
-        for (item in layout.items) {
+        for (item in drawables) {
             val color = if (item.owner != null && item.owner in highlighted) highlight else ink
             when (item) {
                 is GlyphItem -> {

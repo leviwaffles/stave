@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.unit.Dp
@@ -225,6 +226,37 @@ class NotationEditorTest {
         val problems = A11y.problems(compose, compose.density.density)
         assertTrue(problems.joinToString(), problems.isEmpty())
         snap("src/test/goldens/notation/editor-pickers.png")
+    }
+
+    @Test fun `page view shows pages, takes notes, and score setup renames the score`() {
+        val vm = open(Scores.singleStaff(IdSource.counter(), ScoreInfo("Sketch", composer = "Me"), measures = 24))
+        click("Page view")
+        settle(vm) { it.pageView }
+        assertTrue(vm.ready().pages!!.pages.isNotEmpty())
+        snap("src/test/goldens/notation/page-view-read.png")
+        // Notes go in the same way on a page.
+        click("Edit")
+        settle(vm) { it.editing }
+        listOf("C", "D", "E", "F", "G").forEach(::click)
+        settle(vm) { vm.names().size == 5 }
+        assertTrue(vm.ready().pageView)
+        // A line break after bar 1 starts line 2 at bar 2.
+        click("Note input")
+        settle(vm) { it.editor.mode == InputMode.SELECT }
+        vm.select(vm.ready().score.parts[0].staves[0].measures[0].voice(0).events[0].id, null)
+        compose.waitForIdle()
+        click("Start a new line after this bar")
+        settle(vm) { s -> s.pages?.systems?.firstOrNull()?.layout?.measures?.size == 1 }
+        snap("src/test/goldens/notation/page-view-edit.png")
+        // Score setup: a new title reaches the library.
+        click("More options")
+        compose.onNodeWithText("Score setup").performClick()
+        compose.waitForIdle()
+        compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("Nocturne")
+        compose.onNodeWithText("Save details").performClick()
+        settle(vm) { it.title == "Nocturne" }
+        poll { runBlocking { env.scores.getScore(vm.scoreId)!!.title } == "Nocturne" }
+        assertEquals("Nocturne", vm.ready().score.info.title)
     }
 
     // ---------------------------------------------------------------- the deck at every size
