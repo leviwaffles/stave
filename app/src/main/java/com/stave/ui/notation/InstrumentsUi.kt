@@ -83,11 +83,15 @@ fun InstrumentsSection(score: Score, vm: NotationViewModel) {
         score.parts.forEachIndexed { i, p ->
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.weight(1f)) {
-                    Text(p.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(p.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     val detail = listOfNotNull(
                         p.abbreviation.takeIf { it.isNotBlank() },
                         if (p.staves.size > 1) "${p.staves.size} staves" else null,
-                        if (p.transposition != Interval.UNISON && !p.percussion) "transposing" else null,
+                        when {
+                            p.percussion || p.transposition == Interval.UNISON -> null
+                            p.transposition.isOctaves -> if (p.transposition.semitones > 0) "sounds an octave lower" else "sounds an octave higher"
+                            else -> "transposing"
+                        },
                         if (p.tab != null) "with tab" else null,
                     ).joinToString(" · ")
                     if (detail.isNotEmpty()) Text(detail, style = SubtleText)
@@ -109,7 +113,7 @@ fun InstrumentsSection(score: Score, vm: NotationViewModel) {
             Icon(Icons.Outlined.Add, null, modifier = Modifier.padding(end = 8.dp))
             InstrumentMenu("Add an instrument", { vm.addPart(it) })
         }
-        if (score.parts.any { it.transposition != Interval.UNISON && !it.percussion }) {
+        if (score.parts.any { it.transposition != Interval.UNISON && !it.transposition.isOctaves && !it.percussion }) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.weight(1f)) {
                     Text("Concert pitch", style = MaterialTheme.typography.bodyMedium)

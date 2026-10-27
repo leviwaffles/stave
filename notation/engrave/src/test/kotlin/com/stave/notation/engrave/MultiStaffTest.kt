@@ -19,6 +19,7 @@ import com.stave.notation.model.SetStaffMove
 import com.stave.notation.model.Step
 import com.stave.notation.model.Tablature
 import com.stave.notation.model.forInstruments
+import com.stave.notation.model.written
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -85,6 +86,12 @@ class MultiStaffTest {
         }
         assertEquals(1.0, y(s), 0.01) // written D5: the fourth line
         assertEquals(1.5, y(SetConcertPitch(true).apply(s)), 0.01) // sounding C5: the third space
+        // An octave transposition stays in a concert pitch score: a bass still reads an octave up.
+        var b = Scores.forInstruments(ids, ScoreInfo("B"), listOf("bass-guitar"), measures = 1)
+        b = b.put(0, 0, Fraction.ZERO, q, Pitch(Step.E, 0, 1)) // sounding low E
+        val bass = b.parts[0].staves[0].measures[0].voice(0).events[0] as Chord
+        assertEquals(Pitch(Step.E, 0, 2), b.written(b.parts[0], bass.notes[0].pitch))
+        assertEquals(Pitch(Step.E, 0, 2), SetConcertPitch(true).apply(b).let { it.written(it.parts[0], bass.notes[0].pitch) })
     }
 
     @Test fun `drums use the drum map and guitars get tablature`() {
@@ -104,6 +111,17 @@ class MultiStaffTest {
         assertEquals(listOf("0", "2", "2"), frets)
         val guitar = com.stave.notation.model.Instruments.byId("guitar")!!.tab!!
         assertEquals(listOf(5 to 0, 4 to 2, 3 to 2), Tabs.frets(listOf(40, 47, 52), guitar).sortedByDescending { it.first })
+    }
+
+    @Test fun `a part on its own carries no instrument names`() {
+        val s = Scores.forInstruments(ids, ScoreInfo("B"), listOf("guitar", "piano"), measures = 2)
+        val full = StaffLayout().layout(s).items.filterIsInstance<TextItem>().map { it.text }
+        assertTrue(full.contains("Guitar"))
+        for (part in s.parts) {
+            val paged = PageLayout(StaffLayout()).layout(s, part)
+            val names = paged.systems.flatMap { sys -> sys.layout.items.filterIsInstance<TextItem>().map { it.text } }
+            assertTrue(names.none { it == part.name || it == part.abbreviation })
+        }
     }
 
     @Test fun `notes outside the range are marked`() {

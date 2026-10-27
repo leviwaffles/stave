@@ -280,7 +280,7 @@ private val DRUM_CODES = mapOf(36 to "BD", 38 to "SD", 37 to "SS", 42 to "HH", 4
 private fun row2(e: EditorState, a: DeckActions): List<DeckKey> {
     // A drum part: the twelve keys are the kit, in its usual order.
     if (e.percussion) return DrumMap.kit.mapIndexed { i, d ->
-        DeckKey(d.name, Face.Words(d.short.take(6).lowercase(), DRUM_CODES[d.midi] ?: "?"), { a.pitch(i) }, tone = Tone.WHITE_KEY)
+        DeckKey(d.name, Face.Words(d.short.lowercase(), DRUM_CODES[d.midi] ?: "?"), { a.pitch(i) }, tone = Tone.WHITE_KEY)
     }
     val inKey = e.key.scalePitchClasses
     val last = Math.floorMod(e.lastPitch.midi, 12)

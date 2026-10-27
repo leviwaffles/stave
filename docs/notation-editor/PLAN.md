@@ -292,6 +292,9 @@ pause for review. **No control appears before it works end to end.**
   Score setup lists the instruments (reorder, rename, change, remove, add); the ⋮ menu shows any
   part on its own, with its own page style and breaks. Not yet: drum map editing, tab entry by fret,
   linked parts that differ from the score (cue notes, multi-rests), staff hiding in empty systems.
+  Checked on the S20 2026-10-27: rock band template with guitar and bass tab, drum entry, a clarinet
+  in written and concert pitch, a cross-staff piano note, instrument editing and part views. Concert
+  pitch keeps octave transpositions (guitar, bass, piccolo), as printed scores do.
 
 ### Phase 6 — Playback
 - NDK synth (D1/D2), playback cursor + follow, play from selection, loop, tempo %, count-in,

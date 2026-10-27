@@ -10,6 +10,7 @@ fClef8vb
 cClef
 unpitchedPercussionClef1
 6stringTabClef
+4stringTabClef
 
 # Time signatures
 timeSig0

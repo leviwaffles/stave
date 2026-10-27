@@ -180,19 +180,30 @@ data class SetStaffMove(val events: List<ElementId>, val move: Int) : Command {
     }
 }
 
-/** Written pitch for a part: sounding pitch moved by the part's transposition (unless concert pitch is shown). */
+/**
+ * The transposition a part is shown with: its own, or in a concert pitch score only an octave
+ * transposition (players and conductors still read guitar, bass and piccolo an octave off).
+ */
+fun Score.shownTransposition(part: Part): Interval = when {
+    part.percussion -> Interval.UNISON
+    concertPitch && !part.transposition.isOctaves -> Interval.UNISON
+    else -> part.transposition
+}
+
+/** Written pitch for a part: sounding pitch moved by the transposition it is shown with. */
 fun Score.written(part: Part, pitch: Pitch): Pitch =
-    if (concertPitch || part.transposition == Interval.UNISON) pitch else Spelling.transpose(pitch, part.transposition)
+    shownTransposition(part).let { t -> if (t == Interval.UNISON) pitch else Spelling.transpose(pitch, t) }
 
 /** Sounding pitch from a written one (entering notes on a transposing part). */
 fun Score.sounding(part: Part, written: Pitch): Pitch =
-    if (concertPitch || part.transposition == Interval.UNISON) written else Spelling.transpose(written, -part.transposition)
+    shownTransposition(part).let { t -> if (t == Interval.UNISON) written else Spelling.transpose(written, -t) }
 
 /** The key a part reads in at bar [measure]: the concert key moved by its transposition. */
 fun Score.writtenKey(part: Part, measure: Int): KeySignature {
     val key = keyAt(measure)
-    if (concertPitch || part.transposition == Interval.UNISON || part.percussion) return if (part.percussion) KeySignature.C_MAJOR else key
-    return Keys.transpose(key, part.transposition)
+    if (part.percussion) return KeySignature.C_MAJOR
+    val t = shownTransposition(part)
+    return if (t == Interval.UNISON || t.isOctaves) key else Keys.transpose(key, t)
 }
 
 /** The part that holds staff [staff]. */

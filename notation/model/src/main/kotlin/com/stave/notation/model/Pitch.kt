@@ -100,6 +100,9 @@ data class PitchName(val step: Step, val alter: Int)
 data class Interval(val steps: Int, val semitones: Int) {
     operator fun unaryMinus() = Interval(-steps, -semitones)
 
+    /** Whole octaves only (guitar, bass, piccolo): kept even in a concert pitch score. */
+    val isOctaves: Boolean get() = this != UNISON && steps % 7 == 0 && semitones % 12 == 0
+
     companion object {
         val UNISON = Interval(0, 0)
         val OCTAVE = Interval(7, 12)

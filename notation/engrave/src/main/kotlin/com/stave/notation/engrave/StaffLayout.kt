@@ -6,6 +6,7 @@ import com.stave.notation.engrave.smufl.Point
 import com.stave.notation.model.Barline
 import com.stave.notation.model.Chord
 import com.stave.notation.model.Clef
+import com.stave.notation.model.shownTransposition
 import com.stave.notation.model.DurationType
 import com.stave.notation.model.ElementId
 import com.stave.notation.model.Event
@@ -215,10 +216,10 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
                 prev = b
             }
             // Names and the brace/bracket area at the left.
-            val multiPart = score.parts.size > 1
+            // Names only when several parts share the system; a part on its own carries its name at the top.
             val nameSize = 1.7
             val partsShown = ctxs.map { it.part }.distinctBy { it.id }
-            val names = partsShown.associate { p -> p.id to (if (!multiPart && p.staves.size == 1) "" else if (from == 0) p.name else p.abbreviation.ifBlank { p.name }) }
+            val names = partsShown.associate { p -> p.id to (if (partsShown.size == 1) "" else if (from == 0) p.name else p.abbreviation.ifBlank { p.name }) }
             val longest = names.values.maxOfOrNull { it.length } ?: 0
             val indent = (if (longest > 0) longest * nameSize * 0.6 + 1.2 else 0.0) + 2.4
             val items = ArrayList<Drawable>()
@@ -322,7 +323,9 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         val width = src.items.filterIsInstance<LineItem>().maxOfOrNull { max(it.x1, it.x2) } ?: 10.0
         val t = EngravingDefaults.staffLineThickness
         val staffLines = (0 until lines).map { LineItem(0.0, it * gap, width, it * gap, t) }
-        out.glyph(Glyph._6STRING_TAB_CLEF, 0.8, height / 2, null, size = height / 6.0)
+        // Bravura draws each clef for its own string count: 6 lines, or 4 for a bass.
+        val clef = if (lines <= 4) Glyph._4STRING_TAB_CLEF else Glyph._6STRING_TAB_CLEF
+        out.glyph(clef, 0.8, height / 2, null, size = height / (if (lines <= 4) 4.0 else 6.0))
         val size = 1.25
         src.chordGeoms.values.filter { !it.grace }.forEach { g ->
             val frets = Tabs.frets(g.chord.notes.map { it.pitch.midi }, tab)
@@ -406,9 +409,10 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         x = ctxs.maxOf { c -> if (c.part.percussion) x else drawKey(out, c.key(m), c.clef(m), x) }
         val time = if (m == 0) score.timeAt(0) else score.measures[m].time
         if (time != null) x = drawTime(out, time, x) + 0.4
-        if (ctxs.size > 1 || ctxs.any { it.part.tab != null } || score.parts.size > 1) {
-            val names = ctxs.map { it.part }.distinctBy { it.id }.map { p -> if (m == 0) p.name else p.abbreviation.ifBlank { p.name } }
-            x += (names.maxOfOrNull { it.length } ?: 0) * 1.7 * 0.6 + 3.6
+        if (ctxs.size > 1 || ctxs.any { it.part.tab != null }) {
+            val names = ctxs.map { it.part }.distinctBy { it.id }.let { ps -> if (ps.size == 1) emptyList() else ps.map { p -> if (m == 0) p.name else p.abbreviation.ifBlank { p.name } } }
+            val longest = names.maxOfOrNull { it.length } ?: 0
+            x += (if (longest > 0) longest * 1.7 * 0.6 + 1.2 else 0.0) + 2.4
         }
         return x
     }
@@ -508,7 +512,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
     /** What a staff shows for a sounding pitch: written pitch for transposing parts, nothing changed otherwise. */
     private fun shown(c: StaffCtx, chord: Chord): Chord {
         val score = c.score
-        if (c.part.percussion || score.concertPitch || c.part.transposition == Interval.UNISON) return chord
+        if (score.shownTransposition(c.part) == Interval.UNISON) return chord
         return chord.copy(notes = chord.notes.map { n -> n.copy(pitch = score.written(c.part, n.pitch)) })
     }
 
