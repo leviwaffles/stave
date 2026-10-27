@@ -76,7 +76,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         val key = SystemKey(
             from, to, stretch, staff.measures.subList(from, to + 1), score.measures.subList(from, minOf(to + 2, score.measureCount)),
             (from..minOf(to + 1, score.measureCount - 1)).map { staff.clefAt(it) },
-            score.keyAt(from), score.timeAt(from), score.tempoAt(from), score.spanners, score.markings, score.measureCount,
+            score.keyAt(from), score.timeAt(from), score.tempoAt(from), score.spanners, score.markings, to + 1 < score.measureCount,
         )
         synchronized(systems) { systems[key] }?.let { return it }
         return layoutSystem(score, staff, from, to, stretch).also { synchronized(systems) { systems[key] = it } }
@@ -86,7 +86,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         val from: Int, val to: Int, val stretch: Double,
         val content: List<MeasureContent>, val infos: List<MeasureInfo>, val clefs: List<Clef>,
         val key: KeySignature, val time: TimeSignature, val tempo: Tempo?,
-        val spanners: List<Spanner>, val markings: List<Marking>, val bars: Int,
+        val spanners: List<Spanner>, val markings: List<Marking>, val hasNext: Boolean,
     )
 
     private val systems = object : LinkedHashMap<SystemKey, SystemLayout>(64, 0.75f, true) {

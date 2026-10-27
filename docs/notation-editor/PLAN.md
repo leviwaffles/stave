@@ -273,6 +273,11 @@ pause for review. **No control appears before it works end to end.**
 ### Phase 4 — Engraving quality
 - Page view, Knuth–Plass line breaking, manual breaks, collision avoidance, beam slants, slur/tie
   shaping, style settings; incremental layout; performance pass on the S20.
+- **Done 2026-10-27.** Page view with justified lines, title frame, bar and page numbers; manual
+  line/page breaks; score setup (details + page style). Bars and whole lines are cached, and
+  Overwrite rebuilds only the bars it touches. On the S20 (optimised build, 256 busy bars) a note
+  appears in 24–42 ms in continuous view and ~38 ms median in page view (a few reflows up to ~85 ms).
+  Not yet: dragging staves or per-line spacing by hand, parts (Phase 5).
 
 ### Phase 5 — Multi-instrument
 - Instrument library (ranges, transpositions, clefs, sounds), templates (solo … orchestra),

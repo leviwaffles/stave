@@ -238,6 +238,7 @@ internal class VoiceEditor(var score: Score, private val staffId: ElementId, pri
     fun commit(fromMeasure: Int, touched: Set<Int>? = null): Score {
         val needed = placed.maxOfOrNull { it.end } ?: Fraction.ZERO
         var total = Timeline.total(score)
+        val barsBefore = score.measureCount
         if (needed > total) {
             var extra = 0
             val time = score.timeAt(score.measureCount - 1)
@@ -245,10 +246,17 @@ internal class VoiceEditor(var score: Score, private val staffId: ElementId, pri
             score = InsertMeasures(score.measureCount, extra, ids.next()).apply(score)
         }
         val starts = Timeline.starts(score)
-        // Split anything crossing a bar line.
+        // Only the bars the edit can have changed are rebuilt (all from [fromMeasure] when not told), plus any bars just added.
+        val affected = (touched?.let { it + (barsBefore until score.measureCount) } ?: (fromMeasure until score.measureCount).toSet())
+            .filter { it in 0 until score.measureCount }.sorted()
+        if (affected.isEmpty()) return Cleanup.spanners(score.copy(spanners = score.spanners + newTies))
+        val lo = starts[affected.first()]; val hi = starts[affected.last() + 1]
+        // Split anything crossing a bar line (only events reaching into those bars matter).
         val split = ArrayList<Placed>()
         for (p in placed) {
-            val crosses = starts.any { it > p.start && it < p.end }
+            if (p.end <= lo || p.start >= hi) continue
+            val next = starts.binarySearch(p.start).let { if (it >= 0) it + 1 else -it - 1 }
+            val crosses = next < starts.size && starts[next] < p.end
             when {
                 !crosses -> split += p
                 p.tupletRoot != null -> throw EntryException("A tuplet can't cross a bar line")
@@ -267,8 +275,7 @@ internal class VoiceEditor(var score: Score, private val staffId: ElementId, pri
 
         val staff = staff()
         val measures = staff.measures.toMutableList()
-        val affected = touched ?: (fromMeasure until score.measureCount).toSet()
-        for (m in affected.filter { it in 0 until score.measureCount }.sorted()) {
+        for (m in affected) {
             val ms = starts[m]; val me = starts[m + 1]
             val inBar = split.filter { it.start >= ms && it.start < me }.sortedBy { it.start }.toMutableList()
             val wasEmpty = staff.measures[m].voice(voice).events.isEmpty()
@@ -404,14 +411,14 @@ data class EnterEvent(
                 EntryMode.OVERWRITE -> ed.overwrite(at, at + t.span, rests, null)
                 EntryMode.INSERT -> ed.insert(at, t.span, rests)
             }
-            val intermediate = ed.commit(Timeline.measureAt(score, at).coerceAtMost(score.measureCount - 1))
+            val intermediate = ed.commit(Timeline.measureAt(score, at).coerceAtMost(score.measureCount - 1), if (mode == EntryMode.OVERWRITE) bars(score, at, at + t.span) else null)
             ed = VoiceEditor(intermediate, staff, voice, seed.derive(-2))
             val group = ed.groupAt(at) ?: error("Tuplet wasn't created")
             val d = duration.copy(tuplet = group.tuplet)
             val len = minOf(d.length, group.end - at)
             val fresh = ed.material(at, len, pitches, group.tuplet, eventId, noteIds, exact = d, template = template)
             ed.overwrite(at, at + len, fresh, group)
-            return finish(ed, Timeline.measureAt(intermediate, at))
+            return finish(ed, Timeline.measureAt(intermediate, at), bars(intermediate, at, at + len))
         }
 
         if (inside != null) {
@@ -420,7 +427,7 @@ data class EnterEvent(
             val len = minOf(d.length, inside.end - at)
             val fresh = ed.material(at, len, pitches, inside.tuplet, eventId, noteIds, exact = d, template = template)
             ed.overwrite(at, at + len, fresh, inside)
-            return finish(ed, Timeline.measureAt(score, at))
+            return finish(ed, Timeline.measureAt(score, at), bars(score, at, at + len))
         }
 
         val len = duration.length
@@ -429,16 +436,20 @@ data class EnterEvent(
             EntryMode.OVERWRITE -> ed.overwrite(at, at + len, fresh, null)
             EntryMode.INSERT -> ed.insert(at, len, fresh)
         }
-        return finish(ed, Timeline.measureAt(score, at).coerceAtMost(score.measureCount - 1))
+        return finish(ed, Timeline.measureAt(score, at).coerceAtMost(score.measureCount - 1), if (mode == EntryMode.OVERWRITE) bars(score, at, at + len) else null)
     }
+
+    /** The bars an overwrite of [a]..[b] can change (Insert moves everything after it, so it passes null). */
+    private fun bars(score: Score, a: Fraction, b: Fraction): Set<Int> =
+        (Timeline.measureAt(score, a)..Timeline.measureAt(score, b)).filter { it < score.measureCount }.toSet()
 
     /**
      * Writes the edit back into bars from [fromMeasure] on. Events never cross bar lines, so a
      * note shortened by the edit is in that same bar; later bars keep their events and only
      * have gaps refilled, which makes rebuilding them all safe (and cheap).
      */
-    private fun finish(ed: VoiceEditor, fromMeasure: Int): Score {
-        var result = ed.commit(fromMeasure)
+    private fun finish(ed: VoiceEditor, fromMeasure: Int, touched: Set<Int>? = null): Score {
+        var result = ed.commit(fromMeasure, touched)
         if (tieFrom.isNotEmpty() && pitches != null) {
             val fromNotes = result.allStaves.flatMap { (_, s) -> s.measures.flatMap { m -> m.voices.flatMap { v -> v.events.filterIsInstance<Chord>().flatMap { it.notes } } } }
                 .filter { it.id in tieFrom }
