@@ -1,5 +1,6 @@
 package com.stave.notation.engrave
 
+import com.stave.notation.model.Part
 import com.stave.notation.model.Score
 import com.stave.notation.model.ScoreStyle
 import com.stave.notation.model.Staff
@@ -34,13 +35,26 @@ class PageLayout(private val engraver: StaffLayout) {
     }
 
 
-    fun layout(score: Score, staff: Staff = score.parts.first().staves.first()): PagedScore {
-        val style = score.style
+    /**
+     * The full score, or with [part] that part on its own: its staves only, laid out with its own
+     * page style and line and page breaks (from the score's part layouts).
+     */
+    fun layout(score: Score, part: Part? = null): PagedScore {
+        val staves = part?.staves ?: score.allStaves.map { it.second }
+        val own = part?.let { score.partLayouts[it.id.value.toString()] }
+        val style = own?.style ?: score.style
+        val breaks = Breaks(
+            system = { m -> if (part != null) m in (own?.systemBreaks ?: emptySet()) else score.measures[m].systemBreak },
+            page = { m -> if (part != null) m in (own?.pageBreaks ?: emptySet()) else score.measures[m].pageBreak },
+        )
         val width = style.pageWidth - 2 * style.margin
-        val lines = breakLines(score, staff, width)
-        val systems = lines.map { line -> justify(score, staff, line, width) }
-        return paginate(score, systems, style)
+        val lines = breakLines(score, staves, width, breaks, style.justifyLast)
+        val systems = lines.map { line -> justify(score, staves, line, width) }
+        return paginate(score, systems, style, breaks, part?.name)
     }
+
+    /** Manual breaks after bar m: the score's own, or a part's. */
+    class Breaks(val system: (Int) -> Boolean, val page: (Int) -> Boolean)
 
     // ---------------------------------------------------------------- line breaking
 
@@ -51,13 +65,13 @@ class PageLayout(private val engraver: StaffLayout) {
      */
     private class Widths(val natural: DoubleArray, val flex: DoubleArray, val lead: DoubleArray)
 
-    private fun barWidths(score: Score, staff: Staff): Widths = engraver.barWidths(score, staff).let { (n, f, l) -> Widths(n, f, l) }
+    private fun barWidths(score: Score, staves: List<Staff>): Widths = engraver.barWidths(score, staves).let { (n, f, l) -> Widths(n, f, l) }
 
-    fun breakLines(score: Score, staff: Staff, width: Double): List<Line> {
+    fun breakLines(score: Score, staves: List<Staff>, width: Double, breaks: Breaks = Breaks({ score.measures[it].systemBreak }, { score.measures[it].pageBreak }), justifyLast: Boolean = score.style.justifyLast): List<Line> {
         val n = score.measureCount
-        val widths = barWidths(score, staff)
+        val widths = barWidths(score, staves)
         val natural = widths.natural; val flex = widths.flex; val lead = widths.lead
-        val header = DoubleArray(n) { engraver.headerWidth(score, staff, it) }
+        val header = DoubleArray(n) { engraver.headerWidth(score, staves, it) }
         val best = DoubleArray(n + 1) { Double.MAX_VALUE }
         val from = IntArray(n + 1)
         best[0] = 0.0
@@ -68,7 +82,7 @@ class PageLayout(private val engraver: StaffLayout) {
             for (i in j - 1 downTo 0) {
                 w += natural[i]; f += flex[i]
                 // A manual break inside the line makes it impossible.
-                if (i < j - 1 && score.measures[i].let { it.systemBreak || it.pageBreak }) break
+                if (i < j - 1 && (breaks.system(i) || breaks.page(i))) break
                 val total = header[i] + w - lead[i]
                 val stretch = 1 + (width - total) / f
                 val single = i == j - 1
@@ -77,7 +91,7 @@ class PageLayout(private val engraver: StaffLayout) {
                 // Lines read best a little looser than the tightest spacing; squeezing is worse than stretching.
                 val cost = when {
                     stretch < 1 -> (1 - stretch) * (1 - stretch) * 600 + IDEAL_COST
-                    last && !score.style.justifyLast -> {
+                    last && !justifyLast -> {
                         // A ragged last line is fine, unless it's nearly empty.
                         val fill = total / width
                         if (fill < 0.6) (0.6 - fill) * (0.6 - fill) * 300 else 0.0
@@ -93,7 +107,7 @@ class PageLayout(private val engraver: StaffLayout) {
             val i = from[j]
             val w = header[i] - lead[i] + (i until j).sumOf { natural[it] }
             val f = (i until j).sumOf { flex[it] }
-            val ragged = j == n && !score.style.justifyLast && w < width
+            val ragged = j == n && !justifyLast && w < width
             lines += Line(i, j - 1, if (ragged) 1.0 else max(0.6, 1 + (width - w) / f))
             j = i
         }
@@ -101,17 +115,17 @@ class PageLayout(private val engraver: StaffLayout) {
     }
 
     /** Lays out one line, nudging the stretch so the system ends exactly at the right margin. */
-    private fun justify(score: Score, staff: Staff, line: Line, width: Double): SystemLayout {
+    private fun justify(score: Score, staves: List<Staff>, line: Line, width: Double): SystemLayout {
         var stretch = line.stretch
-        var system = engraver.layout(score, staff, line.from, line.to, stretch)
+        var system = engraver.layout(score, staves, line.from, line.to, stretch)
         if (stretch == 1.0 && system.width < width) return system // a ragged last line
         repeat(2) {
             val error = width - system.width
             if (abs(error) < 0.15) return system
-            val flex = (engraver.layout(score, staff, line.from, line.to, stretch + 0.5).width - system.width) / 0.5
+            val flex = (engraver.layout(score, staves, line.from, line.to, stretch + 0.5).width - system.width) / 0.5
             if (flex <= 0.01) return system
             stretch = max(0.5, stretch + error / flex)
-            system = engraver.layout(score, staff, line.from, line.to, stretch)
+            system = engraver.layout(score, staves, line.from, line.to, stretch)
         }
         return system
     }
@@ -124,7 +138,7 @@ class PageLayout(private val engraver: StaffLayout) {
         TextItem(text, (pageWidth - text.length * charW(size)) / 2, y, size, face)
 
     /** Title, subtitle, composer and the like at the top of page 1; returns them and where the music may start. */
-    private fun titleFrame(score: Score, style: ScoreStyle): Pair<List<Drawable>, Double> {
+    private fun titleFrame(score: Score, style: ScoreStyle, partName: String?): Pair<List<Drawable>, Double> {
         val info = score.info
         val items = ArrayList<Drawable>()
         val w = style.pageWidth
@@ -145,6 +159,8 @@ class PageLayout(private val engraver: StaffLayout) {
             side += 2.4
         }
         if (info.lyricist.isNotBlank()) items += TextItem(info.lyricist, left, y + 2.6, 2.0, TextFace.PLAIN_ITALIC)
+        // A part shows its instrument at the top left.
+        if (partName != null) items += TextItem(partName, left, style.margin + 2.4, 2.4, TextFace.PLAIN_BOLD)
         return items to max(side, y + 2.6) + 2.0
     }
 
@@ -153,11 +169,11 @@ class PageLayout(private val engraver: StaffLayout) {
      * things stick out), a new page when the next system doesn't fit or after a page break. Pages
      * that aren't the last spread their systems out a little to fill the height.
      */
-    private fun paginate(score: Score, systems: List<SystemLayout>, style: ScoreStyle): PagedScore {
+    private fun paginate(score: Score, systems: List<SystemLayout>, style: ScoreStyle, breaks: Breaks, partName: String?): PagedScore {
         val w = style.pageWidth; val h = style.pageHeight; val m = style.margin
         val bottomLimit = h - m - 1.5
         val pages = ArrayList<Page>()
-        val (titleItems, titleBottom) = titleFrame(score, style)
+        val (titleItems, titleBottom) = titleFrame(score, style, partName)
         var current = ArrayList<PlacedSystem>()
         var pageItems = ArrayList<Drawable>(titleItems)
         var cursor = titleBottom
@@ -194,7 +210,7 @@ class PageLayout(private val engraver: StaffLayout) {
             prev = sys to y
             cursor = y + sys.bottom + 1.0
             val lastBar = sys.measures.lastOrNull()?.index ?: 0
-            if (score.measures[lastBar].pageBreak && i < systems.lastIndex) closePage(false)
+            if (breaks.page(lastBar) && i < systems.lastIndex) closePage(false)
         }
         if (current.isNotEmpty() || pages.isEmpty()) closePage(true)
         return PagedScore(pages, style)

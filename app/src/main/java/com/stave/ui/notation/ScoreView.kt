@@ -121,14 +121,15 @@ class ScoreEditing(
     val mode: InputMode,
     /** Bar starts plus the score's end, to turn columns into positions. */
     val starts: List<Fraction>,
-    /** Note input: the cursor's position, drawn as a soft column. */
+    /** Note input: the cursor's position, drawn as a soft column on [cursorStaff]. */
     val cursor: Fraction?,
-    val onPlace: (Fraction, Int) -> Unit,
-    val onPlacing: (Fraction, Int) -> Unit,
+    val cursorStaff: ElementId?,
+    val onPlace: (ElementId?, Fraction, Int) -> Unit,
+    val onPlacing: (ElementId?, Fraction, Int) -> Unit,
     val onSelect: (ElementId, Int) -> Unit,
     val onExtend: (ElementId) -> Unit,
-    val onSelectMeasure: (Int) -> Unit,
-    val onSelectStaff: () -> Unit,
+    val onSelectMeasure: (ElementId?, Int) -> Unit,
+    val onSelectStaff: (ElementId?) -> Unit,
     val onClear: () -> Unit,
     val onDragStart: (ElementId) -> Boolean,
     val onDrag: (Int) -> Unit,
@@ -138,7 +139,7 @@ class ScoreEditing(
 )
 
 /** Where a finger is choosing to put a note: the snapped column and staff step on [line], and the finger. */
-private data class Placing(val line: PlacedLine, val x: Double, val step: Int, val position: Fraction, val finger: Offset)
+private data class Placing(val line: PlacedLine, val by: Double, val x: Double, val step: Int, val position: Fraction, val finger: Offset)
 
 /**
  * The score on paper: drag to scroll (with fling), pinch to zoom around the fingers. In
@@ -278,21 +279,26 @@ fun ScoreView(
                         val line = currentScene.lineAt(sx, sy)
                         val lx = line?.let { sx - it.x } ?: 0.0
                         val ly = line?.let { sy - it.y } ?: 0.0
+                        // Which staff of the system the finger is on, and the step on that staff.
+                        val band = line?.layout?.bandAt(ly)
+                        val by = band?.y ?: 0.0
+                        val bandStaff = band?.staff ?: e?.cursorStaff
+                        val step = ScoreGeometry.stepAt(ly - by)
                         when {
                             e == null || kind == "scroll" || kind == "pinch" || line == null -> scrollZoom(gestures, down, kind == "pinch")
                             e.mode == InputMode.NOTE && kind == "tap" -> {
-                                e.onPlace(ScoreGeometry.positionAt(line.layout, e.starts, lx), ScoreGeometry.stepAt(ly))
+                                e.onPlace(bandStaff, ScoreGeometry.positionAt(line.layout, e.starts, lx), step)
                             }
                             e.mode == InputMode.NOTE && kind == "vertical" && paged -> scrollZoom(gestures, down, false)
                             e.mode == InputMode.NOTE -> {
                                 // Hold (or a vertical slide): choose the spot under a magnifier, write on release.
                                 fun update(p: Offset) {
-                                    val px = toX(p.x) - line.x; val py = toY(p.y) - line.y
+                                    val px = toX(p.x) - line.x; val py = toY(p.y) - line.y - by
                                     val pos = ScoreGeometry.positionAt(line.layout, e.starts, px)
                                     val step = ScoreGeometry.stepAt(py)
                                     val old = placing
-                                    placing = Placing(line, ScoreGeometry.cursorX(line.layout, e.starts, pos), step, pos, p)
-                                    if (old == null || old.step != step || old.position != pos) e.onPlacing(pos, step)
+                                    placing = Placing(line, by, ScoreGeometry.cursorX(line.layout, e.starts, pos), step, pos, p)
+                                    if (old == null || old.step != step || old.position != pos) e.onPlacing(bandStaff, pos, step)
                                 }
                                 update(down.position)
                                 var cancelled = false
@@ -306,7 +312,7 @@ fun ScoreView(
                                 }
                                 val p = placing
                                 placing = null
-                                if (!cancelled && p != null) e.onPlace(p.position, p.step)
+                                if (!cancelled && p != null) e.onPlace(bandStaff, p.position, p.step)
                             }
                             kind == "tap" -> {
                                 val now = down.uptimeMillis
@@ -314,14 +320,14 @@ fun ScoreView(
                                 val measure = line.layout.measures.firstOrNull { lx >= it.left && lx < it.right }?.index ?: -1
                                 if (now - lastTap[0] < 320 && measure >= 0) {
                                     // A double tap selects the whole staff.
-                                    e.onSelectStaff()
+                                    e.onSelectStaff(bandStaff)
                                     lastTap[0] = 0
                                 } else {
                                     lastTap[0] = now
                                     when {
-                                        hit != null -> e.onSelect(hit.id, ScoreGeometry.stepAt(ly))
+                                        hit != null -> e.onSelect(hit.id, step)
                                         // An empty part of a bar selects the bar.
-                                        measure >= 0 && ly > -3 && ly < 7 -> e.onSelectMeasure(measure)
+                                        measure >= 0 && ly - by > -3 && ly - by < 7 -> e.onSelectMeasure(bandStaff, measure)
                                         else -> e.onClear()
                                     }
                                 }
@@ -345,7 +351,7 @@ fun ScoreView(
                             else -> {
                                 // Press-and-hold in Select mode: select there, then slide to extend.
                                 val hit = ScoreGeometry.hitAt(line.layout, lx, ly)
-                                if (hit != null) e.onSelect(hit.id, ScoreGeometry.stepAt(ly))
+                                if (hit != null) e.onSelect(hit.id, step)
                                 var lastId = hit?.id
                                 while (true) {
                                     val ev = awaitPointerEvent()
@@ -386,7 +392,8 @@ fun ScoreView(
                 val (line, cx0) = cursorLine
                 // The cursor: a soft band where the next note goes, in the voice's colour.
                 val cx = originX + ((line.x + cx0 + 0.6) * space).toFloat()
-                val top = originY + (line.y * space).toFloat()
+                val cby = editing.cursorStaff?.let { line.layout.band(it)?.y } ?: 0.0
+                val top = originY + ((line.y + cby) * space).toFloat()
                 val color = editing.voiceColor ?: accent
                 drawRoundRect(color.copy(alpha = 0.22f), topLeft = Offset(cx - space * 1.0f, top - space * 1.6f), size = Size(space * 2.0f, space * 7.2f), cornerRadius = CornerRadius(space * 0.5f))
                 drawRect(color, Offset(cx - space * 0.08f, top - space * 1.6f), Size(space * 0.16f, space * 0.7f))
@@ -395,11 +402,11 @@ fun ScoreView(
                 if (line.y + line.layout.bottom < visTop || line.y + line.layout.top > visBottom) return@forEach
                 val ox = originX + (line.x * space).toFloat(); val oy = originY + (line.y * space).toFloat()
                 drawIntoCanvas { c ->
-                    painter.paint(c.nativeCanvas, line.layout, ox, oy, space, ink.toArgb(), highlighted, accent.toArgb(), visibleLeft = 0f, visibleRight = size.width)
+                    painter.paint(c.nativeCanvas, line.layout, ox, oy, space, ink.toArgb(), highlighted, accent.toArgb(), visibleLeft = 0f, visibleRight = size.width, paper = paper.toArgb())
                 }
             }
             placing?.let { p ->
-                val ox = originX + (p.line.x * space).toFloat(); val oy = originY + (p.line.y * space).toFloat()
+                val ox = originX + (p.line.x * space).toFloat(); val oy = originY + ((p.line.y + p.by) * space).toFloat()
                 ghost(p, ox, oy, space, accent)
                 loupe(p, painter, space, paper, ink, accent)
             }
@@ -522,7 +529,7 @@ private fun DrawScope.loupe(p: Placing, painter: SystemPainter, space: Float, pa
     val oy = top + h / 2 - focusY * big
     clipRect(left, top, left + w, top + h) {
         drawRect(paper, Offset(left, top), Size(w, h))
-        drawIntoCanvas { c -> painter.paint(c.nativeCanvas, p.line.layout, ox, oy, big, ink.toArgb()) }
+        drawIntoCanvas { c -> painter.paint(c.nativeCanvas, p.line.layout, ox, oy - (p.by * big).toFloat(), big, ink.toArgb()) }
         ghost(p, ox, oy, big, accent)
     }
     drawRoundRect(accent, Offset(left, top), Size(w, h), CornerRadius(8.dp.toPx()), style = Stroke(2.dp.toPx()))

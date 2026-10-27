@@ -68,6 +68,8 @@ data class Chord(
     val tremolo: Int = 0,
     /** One syllable per verse at most. */
     val lyrics: List<Lyric> = emptyList(),
+    /** Cross-staff: drawn on the staff above (−1) or below (+1) in the same part (piano hands). */
+    val staffMove: Int = 0,
 ) : Event {
     init { require(notes.isNotEmpty()) { "A chord needs at least one note" } }
     /** Notes from lowest to highest. */
@@ -139,6 +141,16 @@ data class Part(
     val transposition: Interval = Interval.UNISON,
     /** General MIDI program, 0 = piano. */
     val program: Int = 0,
+    /** The library instrument this part was made from ("" for older scores). */
+    val instrument: String = "",
+    val family: Family = Family.OTHER,
+    /** Sounding ranges: notes outside [comfortable] show in orange, outside [professional] in red. */
+    val comfortable: PitchRange? = null,
+    val professional: PitchRange? = null,
+    /** A drum part: notes are General MIDI drum sounds drawn by the drum map. */
+    val percussion: Boolean = false,
+    /** Tablature drawn under the staff, worked out from the notes. */
+    val tab: Tablature? = null,
 )
 
 @Serializable
@@ -218,6 +230,10 @@ data class Score(
     val markings: List<Marking> = emptyList(),
     /** Page layout: paper, staff size, spacing. */
     val style: ScoreStyle = ScoreStyle(),
+    /** Transposing instruments shown at sounding pitch (true) or as their players read them. */
+    val concertPitch: Boolean = false,
+    /** Each part's own layout when shown on its own, by part id. */
+    val partLayouts: Map<String, PartLayout> = emptyMap(),
 ) {
     init {
         require(measures.isNotEmpty()) { "A score has at least one measure" }

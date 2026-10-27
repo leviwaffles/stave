@@ -54,7 +54,16 @@ import java.util.Locale
  * score behind the sheet straight away; details are saved when the sheet closes.
  */
 @Composable
-fun ScoreSetupSheet(info: ScoreInfo, style: ScoreStyle, onInfo: (ScoreInfo) -> Unit, onStyle: (ScoreStyle) -> Unit, onDismiss: () -> Unit) {
+fun ScoreSetupSheet(
+    info: ScoreInfo,
+    style: ScoreStyle,
+    onInfo: (ScoreInfo) -> Unit,
+    onStyle: (ScoreStyle) -> Unit,
+    onDismiss: () -> Unit,
+    /** Shown when a part is on its own: its page layout is its own. */
+    partName: String? = null,
+    instruments: (@Composable () -> Unit)? = null,
+) {
     var draft by remember { mutableStateOf(info) }
     StaveSheet(onDismiss = { if (draft != info) onInfo(draft); onDismiss() }) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -68,9 +77,14 @@ fun ScoreSetupSheet(info: ScoreInfo, style: ScoreStyle, onInfo: (ScoreInfo) -> U
             Field("Copyright", draft.copyright) { draft = draft.copy(copyright = it) }
             if (draft != info) TextButton(onClick = { onInfo(draft) }) { Text("Save details") }
 
+            if (instruments != null) {
+                Spacer(Modifier.height(4.dp))
+                Heading("Instruments")
+                instruments()
+            }
             Spacer(Modifier.height(4.dp))
-            Heading("Page layout")
-            Text("Shown in page view (and later, in PDFs). Notes are spaced the same way in both views.", style = SubtleText)
+            Heading(if (partName != null) "Page layout for the $partName part" else "Page layout")
+            Text(if (partName != null) "Only this part: the full score keeps its own layout." else "Shown in page view (and later, in PDFs). Notes are spaced the same way in both views.", style = SubtleText)
             Label("Paper")
             Choices {
                 PageSize.entries.forEach { p -> SetupChoice(p.label, style.pageSize == p) { onStyle(style.copy(pageSize = p)) } }

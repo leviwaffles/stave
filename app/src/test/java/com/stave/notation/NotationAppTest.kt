@@ -30,6 +30,7 @@ import com.stave.notation.model.Samples
 import com.stave.notation.model.Score
 import com.stave.notation.model.ScoreInfo
 import com.stave.notation.model.Scores
+import com.stave.notation.model.forInstruments
 import com.stave.notation.model.SetKeySignature
 import com.stave.notation.model.SetTimeSignature
 import com.stave.notation.model.SetVoice
@@ -218,7 +219,32 @@ class NotationAppTest {
         return s.copy(info = s.info.copy(title = "Breadth", subtitle = "a page of everything", composer = "Stave tests", lyricist = "Words: anon."))
     }
 
+    /** A mixed ensemble: woodwinds and brass (transposing), piano with a cross-staff note, guitar with tab, drum kit, strings. */
+    private fun ensemble(): Score {
+        val ids = IdSource.counter()
+        var s = Scores.forInstruments(ids, ScoreInfo("Ensemble", composer = "Stave tests"), listOf("flute", "clarinet", "horn", "piano", "guitar", "drum-kit", "violin", "cello"), key = KeySignature(-1), measures = 8)
+        fun put(part: Int, staff: Int, beat: Int, d: Duration, vararg p: Pitch) {
+            s = com.stave.notation.model.EnterEvent(s.parts[part].staves[staff].id, 0, Fraction.of(beat, 4), d, p.toList(), com.stave.notation.model.EntryMode.OVERWRITE, ids.next()).apply(s)
+        }
+        val q = Duration(DurationType.QUARTER); val h = Duration(DurationType.HALF); val e = Duration(DurationType.EIGHTH)
+        for (bar in 0 until 8) {
+            val b = bar * 4
+            put(0, 0, b, q, Pitch(Step.F, 0, 5)); put(0, 0, b + 1, q, Pitch(Step.G, 0, 5)); put(0, 0, b + 2, h, Pitch(Step.A, 0, 5))
+            put(1, 0, b, h, Pitch(Step.C, 0, 5)); put(1, 0, b + 2, h, Pitch(Step.D, 0, 5))
+            put(2, 0, b, Duration(DurationType.WHOLE), Pitch(Step.F, 0, 4))
+            put(3, 0, b, q, Pitch(Step.F, 0, 4), Pitch(Step.A, 0, 4), Pitch(Step.C, 0, 5)); put(3, 0, b + 1, q, Pitch(Step.B, -1, 4)); put(3, 0, b + 2, h, Pitch(Step.A, 0, 4), Pitch(Step.C, 0, 5))
+            put(3, 1, b, h, Pitch(Step.F, 0, 2), Pitch(Step.F, 0, 3)); put(3, 1, b + 2, h, Pitch(Step.C, 0, 3))
+            put(4, 0, b, q, Pitch(Step.F, 0, 2), Pitch(Step.C, 0, 3), Pitch(Step.F, 0, 3)); put(4, 0, b + 2, q, Pitch(Step.A, 0, 3))
+            val hat = com.stave.notation.model.DrumMap.kit.first { it.short == "Hi-hat" }; val kick = com.stave.notation.model.DrumMap.kit.first { it.short == "Kick" }; val snare = com.stave.notation.model.DrumMap.kit.first { it.short == "Snare" }
+            for (k in 0 until 4) put(5, 0, b + k, q, com.stave.notation.model.DrumMap.pitch(hat), com.stave.notation.model.DrumMap.pitch(if (k % 2 == 0) kick else snare))
+            put(6, 0, b, e, Pitch(Step.A, 0, 5)); put(6, 0, b, q, Pitch(Step.C, 0, 6)); put(6, 0, b + 1, q, Pitch(Step.F, 0, 3)); put(6, 0, b + 2, h, Pitch(Step.F, 0, 5))
+            put(7, 0, b, h, Pitch(Step.F, 0, 2)); put(7, 0, b + 2, h, Pitch(Step.C, 0, 3))
+        }
+        return s
+    }
+
     @Test fun `engraving goldens`() {
+        page(ensemble()).captureRoboImage("src/test/goldens/notation/page-ensemble.png")
         page(longBreadth()).captureRoboImage("src/test/goldens/notation/page-breadth.png")
         page(Samples.odeToJoy(IdSource.counter())).captureRoboImage("src/test/goldens/notation/page-ode.png")
         engrave(phrasing()).captureRoboImage("src/test/goldens/notation/phrasing.png")

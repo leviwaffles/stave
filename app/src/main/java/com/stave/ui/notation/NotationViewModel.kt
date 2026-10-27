@@ -69,6 +69,8 @@ sealed interface NotationUi {
         val editing: Boolean,
         /** Page view: the score on pages (null in continuous view). */
         val pages: PagedScore? = null,
+        /** Showing one part on its own (null: the full score). */
+        val partView: ElementId? = null,
     ) : NotationUi {
         val pageView: Boolean get() = pages != null
     }
@@ -117,8 +119,9 @@ class NotationViewModel @AssistedInject constructor(
     private var engraver = StaffLayout()
     private var engraverSpacing = 1.0
     private var pageView = false
+    private var partView: ElementId? = null
     private var layoutJob: Job? = null
-    private class LaidOut(val score: Score, val layout: SystemLayout, val pages: PagedScore?)
+    private class LaidOut(val score: Score, val layout: SystemLayout, val pages: PagedScore?, val part: ElementId?)
     private var laidOut: LaidOut? = null
 
     init {
@@ -186,11 +189,11 @@ class NotationViewModel @AssistedInject constructor(
     override fun slur() = act { it.slur() }
     fun undo() = act { it.undo() }
     fun redo() = act { it.redo() }
-    fun enterAt(position: Fraction, step: Int) = act { it.enterAt(position, step) }
+    fun enterAt(staff: ElementId?, position: Fraction, step: Int) = act { if (staff != null) it.enterAt(position, step, staff) else it.enterAt(position, step) }
     fun moveCursor(position: Fraction) = act { it.moveCursor(position) }
     fun select(event: ElementId, note: ElementId?) = act { it.select(event, note) }
     fun extendSelection(event: ElementId) = act { it.extendSelection(event) }
-    fun selectMeasure(measure: Int) = act { it.selectMeasure(measure) }
+    fun selectMeasure(staff: ElementId?, measure: Int) = act { if (staff != null) it.selectMeasure(measure, staff) else it.selectMeasure(measure) }
     fun clearSelection() = act { it.clearSelection() }
     fun selectNear(event: ElementId, step: Int) = act { it.selectNear(event, step) }
     fun beginDrag(event: ElementId): Boolean = session?.beginDrag(event) ?: false
@@ -228,9 +231,29 @@ class NotationViewModel @AssistedInject constructor(
     fun swapVoices() = act { it.swapVoices() }
     fun flip() = act { it.flip() }
     fun resetLayout() = act { it.resetLayout() }
-    fun selectStaff() = act { it.selectStaff() }
-    fun toggleBreak(page: Boolean) = act { it.toggleBreak(page) }
-    fun breakAt(): Pair<Boolean, Boolean> = session?.breakAt() ?: (false to false)
+    fun selectStaff(staff: ElementId? = null) = act { if (staff != null) it.selectStaff(staff) else it.selectStaff() }
+    /** Breaks go into the full score, or into the part's own layout when a part is shown. */
+    fun toggleBreak(page: Boolean) = act { s -> partView?.let { s.togglePartBreak(it, page) } ?: s.toggleBreak(page) }
+    fun breakAt(): Pair<Boolean, Boolean> = session?.let { s -> partView?.let { s.partBreakAt(it) } ?: s.breakAt() } ?: (false to false)
+
+    // Instruments and parts
+    fun crossStaff(move: Int) = act { it.crossStaff(move) }
+    fun addPart(instrument: String, index: Int? = null) = act { s -> if (index != null) s.addPart(instrument, index) else s.addPart(instrument) }
+    fun removePart(part: ElementId) { if (partView == part) showPart(null); act { it.removePart(part) } }
+    fun movePart(part: ElementId, index: Int) = act { it.movePart(part, index) }
+    fun renamePart(part: ElementId, name: String, abbreviation: String) = act { it.renamePart(part, name, abbreviation) }
+    fun changeInstrument(part: ElementId, instrument: String) = act { it.changeInstrument(part, instrument) }
+    fun setTablature(part: ElementId, on: Boolean) = act { it.setTablature(part, on) }
+    fun setConcertPitch(on: Boolean) = act { it.setConcertPitch(on) }
+    fun setPartStyle(part: ElementId, style: ScoreStyle?) = act { it.partStyle(part, style) }
+
+    /** Shows one part on its own (always on pages, with its own layout), or the full score again. */
+    fun showPart(part: ElementId?) {
+        partView = part
+        laidOut = null
+        publish()
+    }
+
     fun setStyle(style: ScoreStyle) = act { it.style(style) }
 
     /** Page view or one long line; remembered for every composed score. */
@@ -251,8 +274,8 @@ class NotationViewModel @AssistedInject constructor(
     }
 
     /** A touch on the staff is choosing where to put a note: sound the pitch it would be. */
-    fun placing(position: Fraction, step: Int) {
-        val p = session?.pitchAt(position, step) ?: return
+    fun placing(staff: ElementId?, position: Fraction, step: Int) {
+        val p = session?.let { s -> if (staff != null) s.pitchAt(position, step, staff) else s.pitchAt(position, step) } ?: return
         audition(listOf(p.midi))
     }
 
@@ -281,8 +304,8 @@ class NotationViewModel @AssistedInject constructor(
         val score = s.score
         val editor = s.state
         val cached = laidOut
-        if (cached != null && cached.score === score && (cached.pages != null) == pageView) {
-            _ui.value = NotationUi.Ready(title, score, cached.layout, editor, editing, cached.pages)
+        if (cached != null && cached.score === score && cached.part == partView && ((cached.pages != null) == (pageView || partView != null))) {
+            _ui.value = NotationUi.Ready(title, score, cached.layout, editor, editing, cached.pages, partView)
             return
         }
         // The buttons answer at once; the music follows when its layout is ready (a few ms).
@@ -295,16 +318,19 @@ class NotationViewModel @AssistedInject constructor(
                 engraver = StaffLayout(LayoutStyle(quarterSpace = 3.0 * engraverSpacing))
             }
             val pages = pageView
+            val part = partView
             val eng = engraver
             val (layout, paged) = withContext(Dispatchers.Default) {
                 val t = SystemClock.uptimeMillis()
                 val l = eng.layout(score)
-                val p = if (pages) PageLayout(eng).layout(score) else null
+                // A part on its own is always shown on pages, with its own breaks and style.
+                val shownPart = part?.let { id -> score.parts.firstOrNull { it.id == id } }
+                val p = if (pages || shownPart != null) PageLayout(eng).layout(score, shownPart) else null
                 layoutMs = SystemClock.uptimeMillis() - t
                 l to p
             }
-            laidOut = LaidOut(score, layout, paged)
-            _ui.value = NotationUi.Ready(title, score, layout, s.state, editing, paged)
+            laidOut = LaidOut(score, layout, paged, part)
+            _ui.value = NotationUi.Ready(title, score, layout, s.state, editing, paged, part)
             if (started > 0) Log.d(TAG, "edit to layout: ${SystemClock.uptimeMillis() - started} ms (edit $lastEditMs, layout $layoutMs)")
         }
     }

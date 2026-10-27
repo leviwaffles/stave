@@ -283,6 +283,15 @@ pause for review. **No control appears before it works end to end.**
 - Instrument library (ranges, transpositions, clefs, sounds), templates (solo … orchestra),
   concert pitch toggle, out-of-range colouring, grand staff, cross-staff, percussion + drum map,
   linked tab, parts with independent layout.
+- **Done 2026-10-27.** Library of ~42 instruments (ranges, transpositions, clefs, General MIDI
+  sounds) and 12 templates from solo to orchestra; New score picks a template or one instrument.
+  Staves stack with names, brackets, braces and joined bar lines; transposing parts show written
+  pitch unless concert pitch is on; notes outside the comfortable range turn amber, outside the
+  professional range red. Notes can cross to the next or previous staff of a part. The drum kit uses
+  a 12-sound map with its own deck keys and noteheads. Guitar and bass can show tab under the staff.
+  Score setup lists the instruments (reorder, rename, change, remove, add); the ⋮ menu shows any
+  part on its own, with its own page style and breaks. Not yet: drum map editing, tab entry by fret,
+  linked parts that differ from the score (cue notes, multi-rests), staff hiding in empty systems.
 
 ### Phase 6 — Playback
 - NDK synth (D1/D2), playback cursor + follow, play from selection, loop, tempo %, count-in,

@@ -139,3 +139,12 @@ dynamicNiente
 repeatDot
 segno
 coda
+
+# Systems and other staff kinds
+brace
+bracketTop
+bracketBottom
+noteheadXBlack
+noteheadCircleX
+noteheadDiamondBlack
+noteheadTriangleUpBlack

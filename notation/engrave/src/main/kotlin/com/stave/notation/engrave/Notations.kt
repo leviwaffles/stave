@@ -145,6 +145,8 @@ internal class Notations(
     private val staff: Staff,
     private val spans: List<MeasureSpan>,
     private val range: IntRange = 0 until score.measureCount,
+    /** The top staff of a system also carries tempo, rehearsal marks, endings and jumps. */
+    private val top: Boolean = true,
 ) {
     /** Events in this system's bars. */
     private val eventIds: Set<ElementId> = range.flatMap { m -> staff.measures[m].voices.flatMap { v -> v.events.map { it.id } } }.toSet()
@@ -158,7 +160,7 @@ internal class Notations(
         drawBelow()
         drawChordSymbols()
         drawTexts()
-        drawMeasureMarks()
+        if (top) drawMeasureMarks()
     }
 
     // ---------------------------------------------------------------- skyline

@@ -17,6 +17,7 @@ import com.stave.notation.engrave.PolygonItem
 import com.stave.notation.engrave.SystemLayout
 import com.stave.notation.engrave.TextFace
 import com.stave.notation.engrave.TextItem
+import com.stave.notation.engrave.Tint
 import com.stave.notation.engrave.smufl.Glyph
 import com.stave.notation.model.ElementId
 import kotlin.math.roundToInt
@@ -27,6 +28,11 @@ import kotlin.math.roundToInt
  * cached per glyph and size, so a scroll redraws paths rather than re-shaping text.
  */
 class SystemPainter(context: Context) {
+    private companion object {
+        const val CAUTION = 0xFFD9822B.toInt()
+        const val OUT_OF_RANGE = 0xFFD0342C.toInt()
+    }
+
     private val music: Typeface = ResourcesCompat.getFont(context, R.font.bravura) ?: Typeface.DEFAULT
     private val text: Typeface = ResourcesCompat.getFont(context, R.font.ibmplexmono_regular) ?: Typeface.MONOSPACE
     private val textBold: Typeface = ResourcesCompat.getFont(context, R.font.ibmplexmono_semibold) ?: Typeface.MONOSPACE
@@ -68,7 +74,8 @@ class SystemPainter(context: Context) {
         highlight: Int = ink,
         visibleLeft: Float = Float.NEGATIVE_INFINITY,
         visibleRight: Float = Float.POSITIVE_INFINITY,
-    ) = paintItems(canvas, layout.items, originX, originY, space, ink, highlighted, highlight, visibleLeft, visibleRight)
+        paper: Int = android.graphics.Color.WHITE,
+    ) = paintItems(canvas, layout.items, originX, originY, space, ink, highlighted, highlight, visibleLeft, visibleRight, layout.tints, paper)
 
     /**
      * One page: white paper, its systems and its text (title, page number), with the page's
@@ -79,7 +86,7 @@ class SystemPainter(context: Context) {
         canvas.drawRect(originX, originY, originX + (page.width * space).toFloat(), originY + (page.height * space).toFloat(), fill)
         paintItems(canvas, page.items, originX, originY, space, ink)
         page.systems.forEach { s ->
-            paint(canvas, s.layout, originX + (s.x * space).toFloat(), originY + (s.y * space).toFloat(), space, ink, highlighted, highlight)
+            paint(canvas, s.layout, originX + (s.x * space).toFloat(), originY + (s.y * space).toFloat(), space, ink, highlighted, highlight, paper = paper)
         }
     }
 
@@ -94,13 +101,26 @@ class SystemPainter(context: Context) {
         highlight: Int = ink,
         visibleLeft: Float = Float.NEGATIVE_INFINITY,
         visibleRight: Float = Float.POSITIVE_INFINITY,
+        tints: Map<ElementId, Tint> = emptyMap(),
+        paper: Int = android.graphics.Color.WHITE,
     ) {
         val em = space * 4
         // Culling margin: the widest things (clefs, text) reach a few spaces from their x.
         val left = (visibleLeft - originX) / space - 12
         val right = (visibleRight - originX) / space + 4
         for (item in drawables) {
-            val color = if (item.owner != null && item.owner in highlighted) highlight else ink
+            val owner = item.owner
+            // Selection wins; then range warnings (orange: hard for most players, red: out of range).
+            val color = when {
+                owner == null -> ink
+                owner in highlighted -> highlight
+                else -> when (tints[owner]) {
+                    Tint.CAUTION -> CAUTION
+                    Tint.OUT_OF_RANGE -> OUT_OF_RANGE
+                    Tint.PAPER -> paper
+                    null -> ink
+                }
+            }
             when (item) {
                 is GlyphItem -> {
                     if (item.x < left || item.x > right) continue

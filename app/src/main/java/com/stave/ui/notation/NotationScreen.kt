@@ -32,6 +32,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -131,7 +133,16 @@ internal fun NotationContent(ui: NotationUi, viewModel: NotationViewModel?, mess
             var setup by remember { mutableStateOf(false) }
             TopBar(ready, viewModel, onBack) { setup = true }
             if (setup && ready != null && viewModel != null) {
-                ScoreSetupSheet(ready.score.info, ready.score.style, onInfo = viewModel::setScoreInfo, onStyle = viewModel::setStyle, onDismiss = { setup = false })
+                val part = ready.partView?.let { id -> ready.score.parts.firstOrNull { it.id == id } }
+                ScoreSetupSheet(
+                    ready.score.info,
+                    part?.let { ready.score.partLayouts[it.id.value.toString()]?.style } ?: ready.score.style,
+                    onInfo = viewModel::setScoreInfo,
+                    onStyle = { st -> if (part != null) viewModel.setPartStyle(part.id, st) else viewModel.setStyle(st) },
+                    onDismiss = { setup = false },
+                    partName = part?.name,
+                    instruments = { InstrumentsSection(ready.score, viewModel) },
+                )
             }
             val score: @Composable (Modifier) -> Unit = { m ->
                 Box(m.background(paper)) {
@@ -187,12 +198,13 @@ private fun EditableScore(s: NotationUi.Ready, vm: NotationViewModel?, paper: Co
             mode = e.mode,
             starts = remember(s.score) { Timeline.starts(s.score) },
             cursor = if (e.mode == InputMode.NOTE) e.cursor.at else null,
-            onPlace = { pos, step -> haptics.tap(); vm.enterAt(pos, step) },
-            onPlacing = { pos, step -> vm.placing(pos, step) },
+            cursorStaff = e.cursor.staff,
+            onPlace = { staff, pos, step -> haptics.tap(); vm.enterAt(staff, pos, step) },
+            onPlacing = { staff, pos, step -> vm.placing(staff, pos, step) },
             onSelect = { id, step -> vm.selectNear(id, step) },
             onExtend = { id -> haptics.tap(); vm.extendSelection(id) },
-            onSelectMeasure = { m -> haptics.tap(); vm.selectMeasure(m) },
-            onSelectStaff = { haptics.longPress(); vm.selectStaff() },
+            onSelectMeasure = { staff, m -> haptics.tap(); vm.selectMeasure(staff, m) },
+            onSelectStaff = { staff -> haptics.longPress(); vm.selectStaff(staff) },
             voiceColor = VoiceColors[e.voice],
             onClear = { vm.clearSelection() },
             onDragStart = { id -> vm.beginDrag(id).also { if (it) haptics.longPress() } },
@@ -269,6 +281,7 @@ private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, onBack: () 
                             onClick = { menu = false; vm.setPageView(!ready.pageView) },
                         )
                         DropdownMenuItem(text = { Text("Score setup") }, leadingIcon = { Icon(Icons.Outlined.Tune, null) }, onClick = { menu = false; onSetup() })
+                        PartsMenuItems(ready.score, ready.partView) { menu = false; vm.showPart(it) }
                     }
                 }
             } else {
@@ -276,6 +289,13 @@ private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, onBack: () 
                     haptics.toggle(!ready.pageView); vm.setPageView(!ready.pageView)
                 }
                 BarIcon(Icons.Outlined.Tune, "Score setup", onClick = onSetup)
+                if (ready.score.parts.size > 1) {
+                    var parts by remember { mutableStateOf(false) }
+                    Box {
+                        BarIcon(Icons.Outlined.MoreVert, "Parts") { parts = true }
+                        DropdownMenu(parts, { parts = false }) { PartsMenuItems(ready.score, ready.partView) { parts = false; vm.showPart(it) } }
+                    }
+                }
             }
             BarIcon(
                 if (editing) Icons.Outlined.MenuBook else Icons.Outlined.Edit,
@@ -340,6 +360,10 @@ private fun SelectionTools(e: com.stave.ui.notation.editor.EditorState, vm: Nota
         Tool(Icons.Outlined.SwapVert, "Transpose", true, openTranspose),
         Tool(Icons.Outlined.SwapHoriz, "Swap voices 1 and 2", true) { vm.swapVoices() },
         Tool(Icons.Outlined.Flip, "Flip stems, ties and slurs", true) { vm.flip() },
+    ) + (if (e.multiStaff) listOf(
+        Tool(Icons.Outlined.ArrowUpward, "Move to the staff above", true) { vm.crossStaff(-1) },
+        Tool(Icons.Outlined.ArrowDownward, "Move to the staff below", true) { vm.crossStaff(1) },
+    ) else emptyList()) + listOf(
         Tool(Icons.Outlined.RestartAlt, "Reset to automatic layout", true) { vm.resetLayout() },
         vm.breakAt().let { (system, page) ->
             Tool(Icons.AutoMirrored.Outlined.WrapText, if (system) "Remove the line break after this bar" else "Start a new line after this bar", true) { vm.toggleBreak(false) }

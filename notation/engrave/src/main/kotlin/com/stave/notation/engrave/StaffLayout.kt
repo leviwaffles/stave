@@ -13,6 +13,16 @@ import com.stave.notation.model.Fraction
 import com.stave.notation.model.GraceType
 import com.stave.notation.model.Hairpin
 import com.stave.notation.model.Mark
+import com.stave.notation.model.DrumHead
+import com.stave.notation.model.DrumMap
+import com.stave.notation.model.Family
+import com.stave.notation.model.Interval
+import com.stave.notation.model.Part
+import com.stave.notation.model.Tablature
+import com.stave.notation.model.partOf
+import com.stave.notation.model.written
+import com.stave.notation.model.writtenKey
+import java.util.SortedMap
 import com.stave.notation.model.MeasureContent
 import com.stave.notation.model.MeasureInfo
 import com.stave.notation.model.Marking
@@ -58,15 +68,20 @@ data class LayoutStyle(
  */
 class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
 
+    /** One staff on its own (thumbnails, tests, single-staff scores). */
+    fun layout(score: Score, staff: Staff, from: Int = 0, to: Int = score.measureCount - 1, stretch: Double = 1.0): SystemLayout =
+        layout(score, listOf(staff), from, to, stretch)
+
     /**
-     * Lays out bars [from]..[to] as one system. A system starting after bar 1 opens with the clef
-     * and key in force (and a time signature only if it changes there); one ending before the last
-     * bar closes with courtesy signatures for changes in the next bar. [stretch] widens the note
-     * spacing (justifying a line in page view); continuous view uses the whole score at 1.0.
+     * Lays out bars [from]..[to] of [staves] (all of them, or one part's) as one system. Every
+     * staff shares the same note positions, so beats line up down the page. A system starting
+     * after bar 1 opens with the clef and key in force (and a time signature only if it changes
+     * there); one ending before the last bar closes with courtesy signatures. [stretch] widens
+     * the note spacing (justifying a line in page view); continuous view uses the whole score at 1.0.
      */
     fun layout(
         score: Score,
-        staff: Staff = score.parts.first().staves.first(),
+        staves: List<Staff> = score.allStaves.map { it.second },
         from: Int = 0,
         to: Int = score.measureCount - 1,
         stretch: Double = 1.0,
@@ -74,68 +89,284 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         // A whole line comes from the cache when nothing it shows has changed (page view after an
         // edit re-lays out only the line that was edited, and lines whose breaks moved).
         val key = SystemKey(
-            from, to, stretch, staff.measures.subList(from, to + 1), score.measures.subList(from, minOf(to + 2, score.measureCount)),
-            (from..minOf(to + 1, score.measureCount - 1)).map { staff.clefAt(it) },
-            score.keyAt(from), score.timeAt(from), score.tempoAt(from), score.spanners, score.markings, to + 1 < score.measureCount,
+            from, to, stretch, staves.map { it.measures.subList(from, to + 1) }, score.measures.subList(from, minOf(to + 2, score.measureCount)),
+            staves.map { s -> (from..minOf(to + 1, score.measureCount - 1)).map { s.clefAt(it) } }, staves.map { score.partOf(it.id) },
+            score.keyAt(from), score.timeAt(from), score.tempoAt(from), score.spanners, score.markings, to + 1 < score.measureCount, score.concertPitch,
         )
         synchronized(systems) { systems[key] }?.let { return it }
-        return layoutSystem(score, staff, from, to, stretch).also { synchronized(systems) { systems[key] = it } }
+        return layoutSystem(score, staves, from, to, stretch).also { synchronized(systems) { systems[key] = it } }
     }
 
     private data class SystemKey(
         val from: Int, val to: Int, val stretch: Double,
-        val content: List<MeasureContent>, val infos: List<MeasureInfo>, val clefs: List<Clef>,
+        val content: List<List<MeasureContent>>, val infos: List<MeasureInfo>, val clefs: List<List<Clef>>, val parts: List<Part?>,
         val key: KeySignature, val time: TimeSignature, val tempo: Tempo?,
-        val spanners: List<Spanner>, val markings: List<Marking>, val hasNext: Boolean,
+        val spanners: List<Spanner>, val markings: List<Marking>, val hasNext: Boolean, val concert: Boolean,
     )
 
     private val systems = object : LinkedHashMap<SystemKey, SystemLayout>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SystemKey, SystemLayout>?) = size > 300
     }
 
-    private fun layoutSystem(score: Score, staff: Staff, from: Int, to: Int, stretch: Double): SystemLayout {
+    /** A staff in a system being laid out: its part, place in the part, and its own drawing. */
+    private class StaffCtx(val score: Score, val staff: Staff, val part: Part, val index: Int, val inPart: Int) {
         val out = Builder()
-        var x = 0.6
+        fun clef(m: Int): Clef = if (part.percussion) Clef.PERCUSSION else staff.clefAt(m)
+        fun key(m: Int): KeySignature = score.writtenKey(part, m)
+    }
 
-        val clef = staff.clefAt(from)
-        x = drawClef(out, clef, x) + 1.0
-        x = drawKey(out, score.keyAt(from), clef, x)
+    private fun contexts(score: Score, staves: List<Staff>): List<StaffCtx> = staves.mapIndexed { i, s ->
+        val part = score.partOf(s.id) ?: score.parts.first()
+        StaffCtx(score, s, part, i, part.staves.indexOfFirst { it.id == s.id }.coerceAtLeast(0))
+    }
+
+    /** Draws something on every staff at [x] and returns the furthest any of them reached. */
+    private inline fun aligned(ctxs: List<StaffCtx>, x: Double, draw: (StaffCtx) -> Double): Double = ctxs.maxOf { draw(it) }.let { max(it, x) }
+
+    private fun layoutSystem(score: Score, staves: List<Staff>, from: Int, to: Int, stretch: Double): SystemLayout {
+        val ctxs = contexts(score, staves)
+        var x = 0.6
+        x = aligned(ctxs, x) { c -> drawClef(c.out, c.clef(from), 0.6) } + 1.0
+        x = aligned(ctxs, x) { c -> if (c.part.percussion) x else drawKey(c.out, c.key(from), c.clef(from), x) }
         val openingTime = if (from == 0) score.timeAt(0) else score.measures[from].time
-        if (openingTime != null) x = drawTime(out, openingTime, x) + 0.4
+        if (openingTime != null) { val tx = x; x = aligned(ctxs, x) { c -> drawTime(c.out, openingTime, tx) } + 0.4 }
         val openingTempo = if (from == 0) score.tempoAt(0) ?: NO_TEMPO else score.measures[from].tempo
-        openingTempo?.let { out.tempos += it to (x + style.barStart) }
+        openingTempo?.let { ctxs[0].out.tempos += it to (x + style.barStart) }
 
         val spans = ArrayList<MeasureSpan>()
+        val barStarts = ArrayList<Double>()
         for (m in from..to) {
             val info = score.measures[m]
             val start = x
-            if (m > from && staff.clefAt(m) != staff.clefAt(m - 1)) x = drawClef(out, staff.clefAt(m), x + 0.5, CHANGE_SIZE) + 0.3
-            if (m > from && info.key != null) x = drawKey(out, info.key!!, staff.clefAt(m), x + 0.8, previous = score.keyAt(m - 1))
-            if (m > from && info.time != null) x = drawTime(out, info.time!!, x + 0.8)
-            if (info.startRepeat) x = drawStartRepeat(out, x + if (m == from) 0.6 else 0.0) - 0.6
-            if (m > from && info.tempo != null) out.tempos += info.tempo!! to (x + style.barStart)
+            if (m > from && ctxs.any { it.clef(m) != it.clef(m - 1) }) {
+                val cx = x
+                x = aligned(ctxs, x) { c -> if (c.clef(m) != c.clef(m - 1)) drawClef(c.out, c.clef(m), cx + 0.5, CHANGE_SIZE) + 0.3 else cx }
+            }
+            if (m > from && info.key != null) { val kx = x; x = aligned(ctxs, x) { c -> if (c.part.percussion) kx else drawKey(c.out, c.key(m), c.clef(m), kx + 0.8, previous = c.key(m - 1)) } }
+            if (m > from && info.time != null) { val tx = x; x = aligned(ctxs, x) { c -> drawTime(c.out, info.time!!, tx + 0.8) } }
+            if (info.startRepeat) { val rx = x; x = aligned(ctxs, x) { c -> drawStartRepeat(c.out, rx + if (m == from) 0.6 else 0.0) } - 0.6 }
+            if (m > from && info.tempo != null) ctxs[0].out.tempos += info.tempo!! to (x + style.barStart)
             val contentLeft = x
-            x = placeMeasure(out, score, staff, m, x, stretch)
+            x = placeBar(score, ctxs, m, x, stretch)
             // At the end of a line, a clef changing in the next bar is announced before the bar line.
-            if (m == to && m + 1 < score.measureCount && staff.clefAt(m + 1) != clef(staff, m)) {
-                x = drawClef(out, staff.clefAt(m + 1), x, CHANGE_SIZE) + 0.4
+            if (m == to && m + 1 < score.measureCount && ctxs.any { it.clef(m + 1) != it.clef(m) }) {
+                val cx = x
+                x = aligned(ctxs, x) { c -> if (c.clef(m + 1) != c.clef(m)) drawClef(c.out, c.clef(m + 1), cx, CHANGE_SIZE) + 0.4 else cx }
             }
             val contentRight = x
-            x = drawBarline(out, info.endBarline, x)
+            barStarts += x
+            val bx = x
+            x = aligned(ctxs, x) { c -> drawBarline(c.out, info.endBarline, bx) }
             spans += MeasureSpan(m, start, x, contentLeft, contentRight)
         }
         // Courtesy key and time signatures after the last bar line of a line.
         if (to + 1 < score.measureCount) {
             val next = score.measures[to + 1]
-            if (next.key != null) x = drawKey(out, next.key!!, staff.clefAt(to + 1), x + 0.8, previous = score.keyAt(to)) - 0.4
-            if (next.time != null) x = drawTime(out, next.time!!, x + 0.8)
+            if (next.key != null) { val kx = x; x = aligned(ctxs, x) { c -> if (c.part.percussion) kx else drawKey(c.out, c.key(to + 1), c.clef(to + 1), kx + 0.8, previous = c.key(to)) - 0.4 } }
+            if (next.time != null) { val tx = x; x = aligned(ctxs, x) { c -> drawTime(c.out, next.time!!, tx + 0.8) } }
         }
-        drawTiesAndSlurs(out, score, from..to, spans)
-        Notations(out, score, staff, spans, from..to).draw()
         val width = x + 0.2
         val t = EngravingDefaults.staffLineThickness
-        val lines = (0 until 5).map { LineItem(0.0, it.toDouble(), width - 0.2, it.toDouble(), t) }
-        return out.build(lines, spans, width)
+        val built = ctxs.map { c ->
+            drawTiesAndSlurs(c.out, score, from..to, spans)
+            Notations(c.out, score, c.staff, spans, from..to, top = c.index == 0).draw()
+            c.out.build((0 until 5).map { LineItem(0.0, it.toDouble(), width - 0.2, it.toDouble(), t) }, spans, width)
+        }
+        return SystemStack(score, ctxs, built, spans, barStarts, width, from).assemble()
+    }
+
+    /**
+     * Stacks the staves of a system: each far enough below the one above to clear what sticks
+     * out, with a tablature staff under any part that has one. Adds what belongs to the whole
+     * system: instrument names, braces, brackets, bar lines joined through groups, and the line
+     * at the left that ties the staves together.
+     */
+    private inner class SystemStack(
+        val score: Score,
+        val ctxs: List<StaffCtx>,
+        val built: List<SystemLayout>,
+        val spans: List<MeasureSpan>,
+        val barStarts: List<Double>,
+        val width: Double,
+        val from: Int,
+    ) {
+        fun assemble(): SystemLayout {
+            if (ctxs.size == 1 && ctxs[0].part.tab == null) {
+                val s = built[0]
+                return s.copy(staves = listOf(StaffBand(ctxs[0].staff.id, ctxs[0].part.id, 0.0)), tints = ctxs[0].out.tints.toMap())
+            }
+            // Bands: each staff, and a tab staff after a part's last staff when it has tablature.
+            class Band(val layout: SystemLayout, val ctx: StaffCtx, val tab: Boolean, var y: Double = 0.0)
+            val bands = ArrayList<Band>()
+            ctxs.forEachIndexed { i, c ->
+                bands += Band(built[i], c, false)
+                val tab = c.part.tab
+                if (tab != null && c.inPart == c.part.staves.lastIndex) bands += Band(tabLayout(c, tab), c, true)
+            }
+            var prev: Band? = null
+            bands.forEach { b ->
+                val p = prev
+                if (p != null) {
+                    val samePart = p.ctx.part.id == b.ctx.part.id
+                    val pHeight = if (p.tab) p.layout.staves.firstOrNull()?.height ?: 4.0 else 4.0
+                    val minimum = p.y + pHeight + if (b.tab) 4.0 else if (samePart) 6.5 else 7.0
+                    b.y = max(minimum, p.y + p.layout.bottom - b.layout.top + 1.0)
+                }
+                prev = b
+            }
+            // Names and the brace/bracket area at the left.
+            val multiPart = score.parts.size > 1
+            val nameSize = 1.7
+            val partsShown = ctxs.map { it.part }.distinctBy { it.id }
+            val names = partsShown.associate { p -> p.id to (if (!multiPart && p.staves.size == 1) "" else if (from == 0) p.name else p.abbreviation.ifBlank { p.name }) }
+            val longest = names.values.maxOfOrNull { it.length } ?: 0
+            val indent = (if (longest > 0) longest * nameSize * 0.6 + 1.2 else 0.0) + 2.4
+            val items = ArrayList<Drawable>()
+            val hits = ArrayList<HitTarget>()
+            val tints = HashMap<ElementId, Tint>()
+            val staffBands = ArrayList<StaffBand>()
+            bands.forEach { b ->
+                val dy = b.y
+                // Cross-staff chords were drawn for their own staff's clef positions on the other staff:
+                // move their ink to where that staff sits.
+                val moved = HashMap<ElementId, Double>()
+                if (!b.tab) b.ctx.out.crossStaff.forEach { (chordId, move) ->
+                    val target = bands.firstOrNull { !it.tab && it.ctx.part.id == b.ctx.part.id && it.ctx.inPart == b.ctx.inPart + move }
+                    if (target != null) {
+                        val extra = target.y - b.y
+                        moved[chordId] = extra
+                        b.ctx.out.chordGeoms[chordId]?.notes?.forEach { n -> moved[n.id] = extra }
+                    }
+                }
+                b.layout.items.forEach { d -> items += d.shifted(indent).shiftedY(dy + (d.owner?.let { moved[it] } ?: 0.0)) }
+                b.layout.hits.forEach { h -> hits += h.copy(box = h.box.offset(indent, dy + (moved[h.id] ?: 0.0))) }
+                tints.putAll(b.ctx.out.tints)
+                staffBands += StaffBand(if (b.tab) ElementId(-b.ctx.staff.id.value) else b.ctx.staff.id, b.ctx.part.id, dy, tab = b.tab, height = b.layout.staves.firstOrNull()?.height ?: 4.0)
+            }
+            val thin = EngravingDefaults.thinBarlineThickness
+            val top = bands.first().y
+            val last = bands.last()
+            val bottom = last.y + (staffBands.last().height)
+            // The line at the start of the system.
+            if (bands.size > 1) items += LineItem(indent, top, indent, bottom, thin, null)
+            // Bar lines run through each part's staves, and through bracketed groups of parts.
+            val groups = groupsOf(partsShown)
+            for (i in 0 until bands.size - 1) {
+                val a = bands[i]; val b = bands[i + 1]
+                val joined = a.ctx.part.id == b.ctx.part.id || groups.any { g -> a.ctx.part.id in g && b.ctx.part.id in g }
+                if (!joined) continue
+                val y1 = a.y + (staffBands[i].height); val y2 = b.y
+                spans.forEachIndexed { k, span ->
+                    val type = score.measures[span.index].endBarline
+                    drawBarlineSegment(items, type, indent + barStarts[k], y1, y2)
+                }
+            }
+            // Braces for keyboard-style parts, brackets for groups, and the names.
+            partsShown.forEach { p ->
+                val pBands = staffBands.filter { it.part == p.id && !it.tab }
+                if (pBands.isEmpty()) return@forEach
+                val y1 = pBands.first().y; val y2 = pBands.last().y + 4.0
+                if (pBands.size > 1) {
+                    val size = (y2 - y1) / 4.0
+                    items += GlyphItem(Glyph.BRACE, indent - Glyph.BRACE.width * size - 0.35, y2, size)
+                }
+                val name = names[p.id].orEmpty()
+                if (name.isNotEmpty()) {
+                    val allBands = staffBands.filter { it.part == p.id }
+                    val mid = (allBands.first().y + allBands.last().y + allBands.last().height) / 2
+                    items += TextItem(name, indent - 2.2 - name.length * nameSize * 0.6 - (if (pBands.size > 1) 1.0 else 0.0), mid + nameSize * 0.3, nameSize, TextFace.PLAIN)
+                }
+            }
+            groups.forEach { g ->
+                val gBands = staffBands.filter { it.part in g && !it.tab }
+                if (gBands.size < 2) return@forEach
+                val y1 = gBands.first().y - 0.6; val y2 = gBands.last().y + 4.6
+                val bx = indent - 1.3
+                items += LineItem(bx, y1, bx, y2, 0.5, null)
+                items += GlyphItem(Glyph.BRACKET_TOP, bx - 0.25, y1 + 0.02)
+                items += GlyphItem(Glyph.BRACKET_BOTTOM, bx - 0.25, y2 - 0.02)
+            }
+            if (bands.any { it.tab }) tints[PAPER_ID] = Tint.PAPER
+            val allTop = minOf(bands.minOf { it.y + it.layout.top }, top - 1.0)
+            val allBottom = bands.maxOf { it.y + it.layout.bottom }
+            return SystemLayout(
+                items, hits,
+                spans.map { it.copy(left = it.left + indent, right = it.right + indent, contentLeft = it.contentLeft + indent, contentRight = it.contentRight + indent) },
+                width + indent,
+                built[0].columns.map { it.copy(x = it.x + indent) },
+                allTop, allBottom, staffBands, tints,
+            )
+        }
+
+        /** Neighbouring parts of one family (two or more) share a bracket. */
+        private fun groupsOf(parts: List<Part>): List<Set<ElementId>> {
+            val out = ArrayList<Set<ElementId>>()
+            var run = ArrayList<Part>()
+            fun flush() { if (run.size >= 2 && run.first().family != Family.OTHER && run.first().family != Family.KEYBOARDS) out += run.map { it.id }.toSet(); run = ArrayList() }
+            parts.forEach { p -> if (run.isNotEmpty() && run.last().family != p.family) flush(); run += p }
+            flush()
+            return out
+        }
+    }
+
+    /**
+     * Tablature for a part, from where its notes were placed: a staff of one line per string with
+     * the fret numbers, each note on the highest string that can play it at the lowest fret.
+     */
+    private fun tabLayout(c: StaffCtx, tab: Tablature): SystemLayout {
+        val gap = 1.5
+        val lines = tab.strings.size
+        val height = (lines - 1) * gap
+        val out = Builder()
+        val src = c.out
+        val width = src.items.filterIsInstance<LineItem>().maxOfOrNull { max(it.x1, it.x2) } ?: 10.0
+        val t = EngravingDefaults.staffLineThickness
+        val staffLines = (0 until lines).map { LineItem(0.0, it * gap, width, it * gap, t) }
+        out.glyph(Glyph._6STRING_TAB_CLEF, 0.8, height / 2, null, size = height / 6.0)
+        val size = 1.25
+        src.chordGeoms.values.filter { !it.grace }.forEach { g ->
+            val frets = Tabs.frets(g.chord.notes.map { it.pitch.midi }, tab)
+            frets.forEach { (string, fret) ->
+                val text = "$fret"
+                val w = text.length * size * 0.6
+                val y = string * gap
+                // A small white patch behind the number keeps the string from running through it.
+                out.items += PolygonItem(listOf(g.x - 0.1 to y - 0.55, g.x + w + 0.1 to y - 0.55, g.x + w + 0.1 to y + 0.55, g.x - 0.1 to y + 0.55), PAPER_ID)
+                out.items += TextItem(text, g.x + (g.w - w) / 2, y + size * 0.35, size, TextFace.PLAIN_BOLD, g.chord.id)
+            }
+        }
+        // Bar lines at the same places as the staff above.
+        src.items.filterIsInstance<LineItem>().filter { it.x1 == it.x2 && it.y1 == 0.0 && it.y2 == 4.0 && it.owner == null }.forEach { b ->
+            out.items += LineItem(b.x1, 0.0, b.x2, height, b.thickness, null)
+        }
+        return SystemLayout(staffLines + out.items, emptyList(), emptyList(), width, emptyList(), -0.5, height + 0.5, listOf(StaffBand(c.staff.id, c.part.id, 0.0, tab = true, height = height)))
+    }
+
+    /** A bar line between two staves of a group (no repeat dots). */
+    private fun drawBarlineSegment(items: MutableList<Drawable>, type: Barline, x: Double, y1: Double, y2: Double) {
+        val thin = EngravingDefaults.thinBarlineThickness
+        val thick = EngravingDefaults.thickBarlineThickness
+        val sep = EngravingDefaults.barlineSeparation
+        when (type) {
+            Barline.NONE -> Unit
+            Barline.DASHED -> Unit
+            Barline.FINAL -> {
+                items += LineItem(x, y1, x, y2, thin, null)
+                val tx = x + thin / 2 + sep + thick / 2
+                items += LineItem(tx, y1, tx, y2, thick, null)
+            }
+            Barline.DOUBLE -> {
+                items += LineItem(x, y1, x, y2, thin, null)
+                items += LineItem(x + sep + thin, y1, x + sep + thin, y2, thin, null)
+            }
+            Barline.REPEAT_END, Barline.REPEAT_BOTH -> {
+                val thinX = x + 0.8
+                items += LineItem(thinX, y1, thinX, y2, thin, null)
+                val tx = thinX + thin / 2 + sep + thick / 2
+                items += LineItem(tx, y1, tx, y2, thick, null)
+            }
+            else -> items += LineItem(x, y1, x, y2, thin, null)
+        }
     }
 
     private fun clef(staff: Staff, m: Int) = staff.clefAt(m)
@@ -145,60 +376,69 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
      * its start, and its bar line), how much it grows per unit of extra stretch, and how much of it
      * is those changes. Bars come from the cache, so this is cheap.
      */
-    fun barWidths(score: Score, staff: Staff): Triple<DoubleArray, DoubleArray, DoubleArray> {
+    fun barWidths(score: Score, staves: List<Staff> = score.allStaves.map { it.second }): Triple<DoubleArray, DoubleArray, DoubleArray> {
         val n = score.measureCount
         val natural = DoubleArray(n); val flex = DoubleArray(n); val lead = DoubleArray(n)
-        val scratch = Builder()
+        val ctxs = contexts(score, staves)
         for (m in 0 until n) {
             val info = score.measures[m]
             var x = 0.0
-            if (m > 0 && staff.clefAt(m) != staff.clefAt(m - 1)) x = drawClef(scratch, staff.clefAt(m), x + 0.5, CHANGE_SIZE) + 0.3
-            if (m > 0 && info.key != null) x = drawKey(scratch, info.key!!, staff.clefAt(m), x + 0.8, previous = score.keyAt(m - 1))
+            val scratch = Builder()
+            if (m > 0) x = ctxs.maxOf { c -> if (c.clef(m) != c.clef(m - 1)) drawClef(scratch, c.clef(m), 0.5, CHANGE_SIZE) + 0.3 else 0.0 }
+            if (m > 0 && info.key != null) { val kx = x; x = ctxs.maxOf { c -> if (c.part.percussion) kx else drawKey(scratch, c.key(m), c.clef(m), kx + 0.8, previous = c.key(m - 1)) } }
             if (m > 0 && info.time != null) x = drawTime(scratch, info.time!!, x + 0.8)
             if (info.startRepeat) x = drawStartRepeat(scratch, x) - 0.6
             lead[m] = x
-            val one = barBlock(score, staff, m, 1.0).width
-            val two = barBlock(score, staff, m, 2.0).width
+            val one = barBlock(score, ctxs, m, 1.0).width
+            val two = barBlock(score, ctxs, m, 2.0).width
             val bar = drawBarline(scratch, info.endBarline, 0.0)
             natural[m] = x + one + bar
             flex[m] = max(0.5, two - one)
-            scratch.items.clear()
         }
         return Triple(natural, flex, lead)
     }
 
-    /** How wide the clef, key and time at the start of a line beginning at bar [m] are. */
-    fun headerWidth(score: Score, staff: Staff, m: Int): Double {
+    /** How wide the start of a line beginning at bar [m] is: names, clef, key and time. */
+    fun headerWidth(score: Score, staves: List<Staff> = score.allStaves.map { it.second }, m: Int): Double {
+        val ctxs = contexts(score, staves)
         val out = Builder()
-        var x = drawClef(out, staff.clefAt(m), 0.6) + 1.0
-        x = drawKey(out, score.keyAt(m), staff.clefAt(m), x)
+        var x = ctxs.maxOf { c -> drawClef(out, c.clef(m), 0.6) } + 1.0
+        x = ctxs.maxOf { c -> if (c.part.percussion) x else drawKey(out, c.key(m), c.clef(m), x) }
         val time = if (m == 0) score.timeAt(0) else score.measures[m].time
         if (time != null) x = drawTime(out, time, x) + 0.4
+        if (ctxs.size > 1 || ctxs.any { it.part.tab != null } || score.parts.size > 1) {
+            val names = ctxs.map { it.part }.distinctBy { it.id }.map { p -> if (m == 0) p.name else p.abbreviation.ifBlank { p.name } }
+            x += (names.maxOfOrNull { it.length } ?: 0) * 1.7 * 0.6 + 3.6
+        }
         return x
     }
 
     // ================================================================ cached bars
 
-    /** Everything one bar's layout produced, drawn as if the bar started at x = 0. */
-    private class MeasureBlock(
-        val width: Double,
+    /** One staff's share of a bar, drawn as if the bar started at x = 0. */
+    private class StaffBlock(
         val items: List<Drawable>,
         val hits: List<HitTarget>,
-        val columns: List<ColumnX>,
         val chords: List<ChordGeom>,
         val eventX: Map<ElementId, Double>,
         val eventRight: Map<ElementId, Double>,
         val marks: Map<ElementId, Pair<Double, Double>>,
+        val tints: Map<ElementId, Tint>,
+        val cross: Map<ElementId, Int>,
     )
+
+    /** A bar across every staff of a system: its width, note positions, and each staff's drawing. */
+    private class MeasureBlock(val width: Double, val columns: List<ColumnX>, val staves: List<StaffBlock>)
 
     /** What a bar's layout depends on; scores share unchanged bars, so these compare quickly. */
     private data class MeasureKey(
         val measure: Int,
-        val content: MeasureContent,
+        val content: List<MeasureContent>,
         val length: Fraction,
         val time: TimeSignature,
-        val clef: Clef,
-        val key: KeySignature,
+        val clefs: List<Clef>,
+        val keys: List<KeySignature>,
+        val parts: List<Part>,
         val stretch: Double,
     )
 
@@ -206,33 +446,43 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MeasureKey, MeasureBlock>?) = size > 4_000
     }
 
-    /**
-     * One bar at [x]: laid out once (at x = 0) and then reused, shifted into place, for as long as
-     * the bar and its context don't change. This is what keeps layout after an edit fast.
-     */
-    private fun barBlock(score: Score, staff: Staff, m: Int, stretch: Double): MeasureBlock {
-        val key = MeasureKey(m, staff.measures[m], score.lengthOf(m), score.timeAt(m), staff.clefAt(m), score.keyAt(m), stretch)
-        return synchronized(blocks) { blocks[key] } ?: run {
-            val b = Builder()
-            val width = layoutMeasure(b, score, staff, m, 0.0, stretch)
-            MeasureBlock(width, b.items.toList(), b.hits.toList(), b.columns.toList(), b.chordGeoms.values.toList(), HashMap(b.eventX), HashMap(b.eventRight), HashMap(b.markExtents))
-                .also { synchronized(blocks) { blocks[key] = it } }
-        }
+    private fun barBlock(score: Score, ctxs: List<StaffCtx>, m: Int, stretch: Double): MeasureBlock {
+        val key = MeasureKey(
+            m, ctxs.map { it.staff.measures[m] }, score.lengthOf(m), score.timeAt(m), ctxs.map { it.clef(m) }, ctxs.map { it.key(m) },
+            ctxs.map { it.part.copy(staves = emptyList()) }, stretch,
+        )
+        synchronized(blocks) { blocks[key] }?.let { return it }
+        val outs = ctxs.map { Builder() }
+        val preps = ctxs.mapIndexed { i, c -> prepareBar(score, c, m) }
+        val columns = ArrayList<ColumnX>()
+        val width = spaceBar(preps, outs, m, score.lengthOf(m), score.timeAt(m), stretch, columns)
+        val block = MeasureBlock(width, columns, outs.map { b ->
+            StaffBlock(b.items.toList(), b.hits.toList(), b.chordGeoms.values.toList(), HashMap(b.eventX), HashMap(b.eventRight), HashMap(b.markExtents), HashMap(b.tints), HashMap(b.crossStaff))
+        })
+        synchronized(blocks) { blocks[key] = block }
+        return block
     }
 
-    private fun placeMeasure(out: Builder, score: Score, staff: Staff, m: Int, x: Double, stretch: Double): Double {
-        val block = barBlock(score, staff, m, stretch)
-        block.items.forEach { out.items += it.shifted(x) }
-        block.hits.forEach { out.hits += it.copy(box = it.box.offset(x, 0.0)) }
-        block.columns.forEach { out.columns += it.copy(x = it.x + x) }
-        block.chords.forEach { g ->
-            val moved = g.shifted(x)
-            out.chordGeoms[moved.chord.id] = moved
-            moved.notes.forEachIndexed { i, n -> out.noteGeoms[n.id] = moved to i }
+    /** Places a cached bar at [x] on every staff; returns where the bar's music ends. */
+    private fun placeBar(score: Score, ctxs: List<StaffCtx>, m: Int, x: Double, stretch: Double): Double {
+        val block = barBlock(score, ctxs, m, stretch)
+        ctxs.forEachIndexed { i, c ->
+            val out = c.out
+            val sb = block.staves[i]
+            sb.items.forEach { out.items += it.shifted(x) }
+            sb.hits.forEach { out.hits += it.copy(box = it.box.offset(x, 0.0)) }
+            sb.chords.forEach { g ->
+                val moved = g.shifted(x)
+                out.chordGeoms[moved.chord.id] = moved
+                moved.notes.forEachIndexed { k, n -> out.noteGeoms[n.id] = moved to k }
+            }
+            sb.eventX.forEach { (id, v) -> out.eventX[id] = v + x }
+            sb.eventRight.forEach { (id, v) -> out.eventRight[id] = v + x }
+            out.markExtents.putAll(sb.marks)
+            out.tints.putAll(sb.tints)
+            out.crossStaff.putAll(sb.cross)
+            if (i == 0) block.columns.forEach { out.columns += it.copy(x = it.x + x) }
         }
-        block.eventX.forEach { (id, v) -> out.eventX[id] = v + x }
-        block.eventRight.forEach { (id, v) -> out.eventRight[id] = v + x }
-        out.markExtents.putAll(block.marks)
         return x + block.width
     }
 
@@ -244,56 +494,74 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         val rightExtent get() = events.maxOfOrNull { it.rightExtent + it.dx } ?: 1.2
     }
 
-    private fun layoutMeasure(out: Builder, score: Score, staff: Staff, m: Int, startX: Double, stretch: Double = 1.0): Double {
-        val content = staff.measures[m]
+    /** One staff's bar, ready to place: its events grouped by onset, beam groups, or a lone bar rest. */
+    private inner class BarPrep(
+        val ctx: StaffCtx,
+        val m: Int,
+        val time: TimeSignature,
+        val wholeRest: Rest?,
+        val beamGroups: List<List<Chord>>,
+        val columns: SortedMap<Fraction, Column>,
+        val voices: List<List<Pair<Fraction, Event>>>,
+    )
+
+    /** What a staff shows for a sounding pitch: written pitch for transposing parts, nothing changed otherwise. */
+    private fun shown(c: StaffCtx, chord: Chord): Chord {
+        val score = c.score
+        if (c.part.percussion || score.concertPitch || c.part.transposition == Interval.UNISON) return chord
+        return chord.copy(notes = chord.notes.map { n -> n.copy(pitch = score.written(c.part, n.pitch)) })
+    }
+
+    private fun prepareBar(score: Score, c: StaffCtx, m: Int): BarPrep {
+        val content = c.staff.measures[m]
         val length = score.lengthOf(m)
         val time = score.timeAt(m)
-        val clef = staff.clefAt(m)
-        val key = score.keyAt(m)
+        val clef = c.clef(m)
+        val key = c.key(m)
         val multiVoice = content.voices.count { v -> v.events.any { !(it is Rest && !it.visible) } } > 1
-
-        // A bar holding one whole-bar rest is a fixed width with the rest centred.
         val visible = content.voices.flatMap { it.events }.filter { !(it is Rest && !it.visible) }
+        val voices = content.voices.map { v -> v.timed().map { (p, e) -> p to (if (e is Chord) shown(c, e) else e) } }
         if (visible.size == 1 && visible[0] is Rest && visible[0].duration.length == length) {
-            val rest = visible[0] as Rest
-            val width = 7.0 * stretch
-            val glyph = if (length >= Fraction.whole(2)) Glyph.REST_DOUBLE_WHOLE else Glyph.REST_WHOLE
-            val gx = startX + width / 2 - glyph.width / 2
-            out.glyph(glyph, gx, if (glyph == Glyph.REST_WHOLE) 1.0 else 2.0, rest.id)
-            restMarks(out, rest, gx, glyph.width, 1.0)
-            out.hit(rest.id, Box(gx - 0.3, 0.6, gx + glyph.width + 0.3, 2.6), "Measure ${m + 1}, ${if (length == Fraction.ONE) "whole" else "full"} bar rest" + spokenMarks(rest), m)
-            out.columns += ColumnX(m, Fraction.ZERO, startX + style.barStart)
-            out.eventX[rest.id] = gx
-            out.eventRight[rest.id] = gx + glyph.width
-            return startX + width
+            return BarPrep(c, m, time, visible[0] as Rest, emptyList(), sortedMapOf(), voices)
         }
-
-        // 1. Rhythm only: beam groups and stem directions, per voice.
+        // Out-of-range notes are marked for colouring (ranges are sounding pitches).
+        val comfortable = c.part.comfortable; val professional = c.part.professional
+        if (comfortable != null && professional != null && !c.part.percussion) {
+            content.voices.forEach { v -> v.events.filterIsInstance<Chord>().forEach { ch -> ch.notes.forEach { n ->
+                when {
+                    n.pitch.midi !in professional -> c.out.tints[n.id] = Tint.OUT_OF_RANGE
+                    n.pitch.midi !in comfortable -> c.out.tints[n.id] = Tint.CAUTION
+                }
+            } } }
+        }
+        // 1. Rhythm only: beam groups and stem directions, per voice (cross-staff chords take flags).
         val stemOf = HashMap<ElementId, Boolean>()
         val beamGroups = ArrayList<List<Chord>>()
-        content.voices.forEachIndexed { v, voice ->
-            beamGroupsOf(voice.timed(), time).forEach { group ->
-                // A stem direction set by hand on any chord of the group wins.
+        voices.forEachIndexed { v, timed ->
+            beamGroupsOf(timed.filter { (_, e) -> !(e is Chord && e.staffMove != 0) }, time).forEach { group ->
                 val up = group.firstOrNull { it.stem != StemDirection.AUTO }?.let { it.stem == StemDirection.UP }
-                    ?: if (multiVoice) v % 2 == 0 else groupStemUp(group, clef)
+                    ?: if (multiVoice) v % 2 == 0 else if (c.part.percussion) drumStemUp(group) else groupStemUp(group, clef)
                 group.forEach { stemOf[it.id] = up }
                 if (group.size >= 2) beamGroups += group
             }
         }
-
         // 2. Columns: each distinct onset across voices; grace notes ride with the next note.
-        val alterations = AccidentalState(key)
+        val alterations = AccidentalState(key, silent = c.part.percussion)
         val columns = sortedMapOf<Fraction, Column>()
-        val geoms = ArrayList<ChordGeom>()
-        content.voices.forEachIndexed { v, voice ->
+        voices.forEachIndexed { v, timed ->
             val pendingGrace = ArrayList<Chord>()
             var lastPrepared: Prepared? = null
-            voice.timed().forEach { (pos, e) ->
+            timed.forEach { (pos, e) ->
                 if (e is Chord && e.grace == GraceType.AFTER) { lastPrepared?.afterGraces?.add(e); return@forEach }
                 if (e is Chord && e.grace != null) { pendingGrace += e; return@forEach }
                 val prep = when (e) {
                     is Rest -> prepareRest(e, v, multiVoice)
-                    is Chord -> prepareChord(e, v, clef, alterations, stemOf[e.id] ?: autoStem(e, clef, multiVoice, v), multiVoice = multiVoice)
+                    is Chord -> {
+                        // A cross-staff chord is drawn by the other staff's clef (and moved there later).
+                        val chordClef = if (e.staffMove != 0) c.part.staves.getOrNull(c.inPart + e.staffMove)?.clefAt(m) ?: clef else clef
+                        if (e.staffMove != 0) c.out.crossStaff[e.id] = e.staffMove
+                        prepareChord(e, v, chordClef, alterations, stemOf[e.id] ?: autoStem(e, chordClef, multiVoice, v), multiVoice = multiVoice, drums = c.part.percussion)
+                    }
                 }
                 prep.voice = v
                 prep.graces += pendingGrace
@@ -304,37 +572,71 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         }
         columns.values.flatMap { it.events }.forEach { it.measureGraces(clef, alterations) }
         if (multiVoice) columns.values.forEach { resolveVoices(it) }
+        return BarPrep(c, m, time, null, beamGroups, columns, voices)
+    }
 
-        // 3. Space and place.
-        val ordered = columns.values.toList()
-        var x = startX + style.barStart
-        ordered.forEachIndexed { i, col ->
-            x += col.leftExtent
-            out.columns += ColumnX(m, col.position, x)
-            col.events.forEach { prep -> prep.place(out, x + prep.dx, m, time, col.position)?.let { geoms += it } }
-            val next = ordered.getOrNull(i + 1)
-            val ideal = spaceFor((next?.position ?: length) - col.position) * stretch
-            val minimum = col.rightExtent + (next?.leftExtent ?: 0.0) + style.minNoteGap
-            x += max(ideal, minimum) - (next?.leftExtent ?: 0.0)
+    private fun drumStemUp(group: List<Chord>) = group.all { ch -> ch.notes.all { DrumMap.sound(it.pitch.midi)?.stemUp ?: true } }
+
+    /**
+     * Spaces a bar across staves (every onset on any staff gets a column, as wide as its widest
+     * event) and draws each staff's events at those places into [outs]. Returns the bar's width.
+     */
+    private fun spaceBar(preps: List<BarPrep>, outs: List<Builder>, m: Int, length: Fraction, time: TimeSignature, stretch: Double, columns: MutableList<ColumnX>): Double {
+        val active = preps.filter { it.wholeRest == null }
+        var x = style.barStart
+        val xs = HashMap<Fraction, Double>()
+        val endX: Double
+        if (active.isEmpty()) {
+            endX = 7.0 * stretch
+            columns += ColumnX(m, Fraction.ZERO, style.barStart)
+        } else {
+            val positions = active.flatMap { it.columns.keys }.toSortedSet().toList()
+            positions.forEachIndexed { i, p ->
+                x += active.maxOf { it.columns[p]?.leftExtent ?: 0.0 }
+                xs[p] = x
+                columns += ColumnX(m, p, x)
+                val next = positions.getOrNull(i + 1)
+                val ideal = spaceFor((next ?: length) - p) * stretch
+                val right = active.maxOf { it.columns[p]?.rightExtent ?: 0.0 }
+                val nextLeft = next?.let { n -> active.maxOf { it.columns[n]?.leftExtent ?: 0.0 } } ?: 0.0
+                val minimum = right + nextLeft + style.minNoteGap
+                x += max(ideal, minimum) - nextLeft
+            }
+            endX = x + style.barEnd - 0.4
         }
+        preps.forEachIndexed { i, prep -> drawBar(outs[i], prep, xs, endX, length) }
+        return endX
+    }
 
-        // 4. Stems, flags and beams from the placed notes.
+    /** Draws one staff's bar at the shared column places (or its bar rest in the middle of the bar). */
+    private fun drawBar(out: Builder, prep: BarPrep, xs: Map<Fraction, Double>, endX: Double, length: Fraction) {
+        val m = prep.m; val time = prep.time
+        prep.wholeRest?.let { rest ->
+            val glyph = if (length >= Fraction.whole(2)) Glyph.REST_DOUBLE_WHOLE else Glyph.REST_WHOLE
+            val gx = endX / 2 - glyph.width / 2
+            out.glyph(glyph, gx, if (glyph == Glyph.REST_WHOLE) 1.0 else 2.0, rest.id)
+            restMarks(out, rest, gx, glyph.width, 1.0)
+            out.hit(rest.id, Box(gx - 0.3, 0.6, gx + glyph.width + 0.3, 2.6), "Measure ${m + 1}, ${if (length == Fraction.ONE) "whole" else "full"} bar rest" + spokenMarks(rest), m)
+            out.eventX[rest.id] = gx
+            out.eventRight[rest.id] = gx + glyph.width
+            return
+        }
+        val geoms = ArrayList<ChordGeom>()
+        prep.columns.values.forEach { col ->
+            val x = xs[col.position] ?: return@forEach
+            col.events.forEach { p -> p.place(out, x + p.dx, m, time, col.position)?.let { geoms += it } }
+        }
+        // Stems, flags and beams from the placed notes.
         val byId = geoms.associateBy { it.chord.id }
         val beamed = HashSet<ElementId>()
-        beamGroups.forEach { group ->
+        prep.beamGroups.forEach { group ->
             val gs = group.mapNotNull { byId[it.id] }
             if (gs.size >= 2) { drawBeamGroup(out, gs); gs.forEach { beamed += it.chord.id } }
         }
         geoms.filter { it.chord.id !in beamed && it.chord.duration.type.hasStem }.forEach { drawStemAndFlag(out, it) }
         geoms.forEach { out.chordGeoms[it.chord.id] = it; it.notes.forEachIndexed { i, n -> out.noteGeoms[n.id] = it to i } }
-
-        // 5. Tuplet numbers and brackets.
-        drawTuplets(out, content.voices.map { it.timed() }, geoms, beamGroups)
-
-        // 6. Articulations, ornaments, tremolos and arpeggios, now that stems and beams are known.
+        drawTuplets(out, prep.voices, geoms, prep.beamGroups)
         geoms.filter { !it.grace }.forEach { drawChordMarks(out, it) }
-
-        return x + style.barEnd - 0.4
     }
 
     /**
@@ -758,6 +1060,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         val grace: Boolean,
         voiceIndex: Int = 0,
         val multiVoice: Boolean = false,
+        val heads: List<Glyph> = List(notes.size) { head },
     ) : Prepared() {
         init { voice = voiceIndex }
         val w = head.width * size
@@ -781,7 +1084,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
             while (s >= low) { out.line(ledgerLeft, 4.0 - s * 0.5, ledgerRight, 4.0 - s * 0.5, EngravingDefaults.legerLineThickness, c.id); s -= 2 }
             s = 10
             while (s <= high) { out.line(ledgerLeft, 4.0 - s * 0.5, ledgerRight, 4.0 - s * 0.5, EngravingDefaults.legerLineThickness, c.id); s += 2 }
-            notes.forEachIndexed { i, n -> out.glyph(head, headX[i], ys[i], n.id, size) }
+            notes.forEachIndexed { i, n -> out.glyph(heads[i], headX[i], ys[i], n.id, size) }
 
             var colX = x - leftShift - 0.12
             accColumns.values.groupBy { it.first }.toSortedMap().forEach { (_, list) ->
@@ -810,11 +1113,13 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         }
     }
 
-    private fun prepareChord(c: Chord, voice: Int, clef: Clef, state: AccidentalState, stemUp: Boolean, size: Double = 1.0, multiVoice: Boolean = false): ChordPrep {
+    private fun prepareChord(c: Chord, voice: Int, clef: Clef, state: AccidentalState, stemUp: Boolean, size: Double = 1.0, multiVoice: Boolean = false, drums: Boolean = false): ChordPrep {
         val notes = c.sorted
-        val steps = notes.map { clef.staffStep(it.pitch) }
+        // Drums sit where the drum map puts them, with its noteheads (x for cymbals and hi-hat).
+        val steps = notes.map { n -> (if (drums) DrumMap.sound(n.pitch.midi)?.step else null) ?: clef.staffStep(n.pitch) }
         val up = if (c.grace != null) true else stemUp
         val head = noteheadGlyph(c.duration.type)
+        val heads = notes.map { n -> if (drums) drumHead(DrumMap.sound(n.pitch.midi)?.head, head) else head }
         val side = IntArray(notes.size)
         val order = if (up) notes.indices else notes.indices.reversed()
         var prev: Int? = null
@@ -826,7 +1131,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         val shown = notes.map { n -> state.accidentalFor(n) }
         val columns = AccidentalColumns.place(steps.zip(shown).mapIndexedNotNull { i, (s, a) -> a?.let { Triple(i, s, it) } })
         val accWidth = if (columns.isEmpty()) 0.0 else columns.values.groupBy { it.first }.entries.sumOf { (_, list) -> list.maxOf { it.second.width } * size + 0.15 }
-        return ChordPrep(c, notes, steps, up, head, size, side, columns, accWidth, c.grace != null, voice, multiVoice)
+        return ChordPrep(c, notes, steps, up, head, size, side, columns, accWidth, c.grace != null, voice, multiVoice, heads)
     }
 
     private fun describe(measure: Int, time: TimeSignature, position: Fraction, what: String): String {
@@ -958,6 +1263,14 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
 
     private fun digits(n: Int): List<Glyph> = n.toString().map { Glyph.valueOf("TIME_SIG$it") }
 
+    private fun drumHead(h: DrumHead?, normal: Glyph) = when (h) {
+        DrumHead.X -> Glyph.NOTEHEAD_XBLACK
+        DrumHead.CIRCLE_X -> Glyph.NOTEHEAD_CIRCLE_X
+        DrumHead.DIAMOND -> Glyph.NOTEHEAD_DIAMOND_BLACK
+        DrumHead.TRIANGLE -> Glyph.NOTEHEAD_TRIANGLE_UP_BLACK
+        else -> normal
+    }
+
     private fun noteheadGlyph(t: DurationType) = when (t) {
         DurationType.BREVE -> Glyph.NOTEHEAD_DOUBLE_WHOLE
         DurationType.WHOLE -> Glyph.NOTEHEAD_WHOLE
@@ -1077,6 +1390,9 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         val beams = HashMap<ElementId, BeamInfo>()
         /** How far above and below the notes each chord's articulations reach (slurs go outside them). */
         val markExtents = HashMap<ElementId, Pair<Double, Double>>()
+        /** Notes to colour (out of range), and cross-staff chords with the staff they move to. */
+        val tints = HashMap<ElementId, Tint>()
+        val crossStaff = HashMap<ElementId, Int>()
 
         fun glyph(g: Glyph, x: Double, y: Double, owner: ElementId?, size: Double = 1.0) { items += GlyphItem(g, x, y, size, owner) }
         fun line(x1: Double, y1: Double, x2: Double, y2: Double, t: Double, owner: ElementId?) { items += LineItem(x1, y1, x2, y2, t, owner) }
@@ -1127,10 +1443,11 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
  * Which notes need an accidental: the key's alterations apply to every octave; an accidental
  * applies to that letter and octave until the end of the bar.
  */
-internal class AccidentalState(private val key: KeySignature) {
+internal class AccidentalState(private val key: KeySignature, private val silent: Boolean = false) {
     private val inBar = HashMap<Pair<Int, Int>, Int>()
 
     fun accidentalFor(n: Note): Glyph? {
+        if (silent) return null
         val p = n.pitch
         val slot = p.step.index to p.octave
         val current = inBar[slot] ?: key.alterFor(p.step)
@@ -1174,5 +1491,23 @@ internal object KeyPositions {
         Clef.BASS, Clef.BASS_8VB -> (if (sharps) trebleSharps else trebleFlats).map { it - 2 }
         Clef.ALTO -> (if (sharps) trebleSharps else trebleFlats).map { it - 1 }
         else -> if (sharps) trebleSharps else trebleFlats
+    }
+}
+
+/** Where guitar-style tablature plays each note: string (0 = highest) and fret. */
+object Tabs {
+    /**
+     * Frets for a chord's notes ([midis]): highest note first, each on the highest free string
+     * that can reach it, preferring low frets. Notes no string can play are left out.
+     */
+    fun frets(midis: List<Int>, tab: Tablature, maxFret: Int = 24): List<Pair<Int, Int>> {
+        val open = tab.strings.map { it.midi + tab.capo }
+        val used = HashSet<Int>()
+        val out = ArrayList<Pair<Int, Int>>()
+        midis.sortedDescending().forEach { midi ->
+            val choice = open.indices.filter { it !in used && midi - open[it] in 0..maxFret }.minByOrNull { midi - open[it] }
+            if (choice != null) { used += choice; out += choice to (midi - open[choice] + tab.capo) }
+        }
+        return out
     }
 }

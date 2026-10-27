@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasSetTextAction
@@ -35,6 +36,8 @@ import com.stave.notation.model.KeySignature
 import com.stave.notation.model.Score
 import com.stave.notation.model.ScoreInfo
 import com.stave.notation.model.Scores
+import com.stave.notation.model.forInstruments
+import com.stave.notation.model.Fraction
 import com.stave.ui.A11y
 import com.stave.ui.components.LocalHapticsEnabled
 import com.stave.ui.notation.NotationScreen
@@ -84,11 +87,17 @@ class NotationEditorTest {
     private fun NotationViewModel.ready() = ui.value as NotationUi.Ready
     private fun NotationViewModel.names() = ready().score.parts[0].staves[0].measures.flatMap { it.voice(0).events }.filterIsInstance<Chord>().map { c -> c.sorted.joinToString("+") { it.pitch.toString() } }
     private fun click(label: String) { compose.onNodeWithContentDescription(label).performClick(); compose.waitForIdle() }
+    /** Presses through the accessibility click action: the same handler, without a touch ripple in the screenshot. */
+    private fun press(label: String) { compose.onNodeWithContentDescription(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); compose.waitForIdle() }
     private fun settle(vm: NotationViewModel, check: (NotationUi.Ready) -> Boolean) = poll { (vm.ui.value as? NotationUi.Ready)?.let(check) == true }
 
     /** A screenshot once touch ripples have faded. */
     private fun snap(path: String) {
-        compose.mainClock.advanceTimeBy(2_000)
+        repeat(30) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+            compose.mainClock.advanceTimeBy(100)
+            Thread.sleep(5)
+        }
         compose.waitForIdle()
         // Tapped buttons can keep a faint pressed shade for a varying time; allow that much.
         compose.onRoot().captureRoboImage(path, roborazziOptions = com.github.takahirom.roborazzi.RoborazziOptions(compareOptions = com.github.takahirom.roborazzi.RoborazziOptions.CompareOptions(changeThreshold = 0.01f)))
@@ -257,6 +266,35 @@ class NotationEditorTest {
         settle(vm) { it.title == "Nocturne" }
         poll { runBlocking { env.scores.getScore(vm.scoreId)!!.title } == "Nocturne" }
         assertEquals("Nocturne", vm.ready().score.info.title)
+    }
+
+    @Test fun `a quartet - write on any staff, manage instruments, and view one part`() {
+        val vm = open(Scores.forInstruments(IdSource.counter(), ScoreInfo("Quartet", composer = "Me"), listOf("violin", "violin", "viola", "cello"), measures = 8))
+        click("Edit")
+        settle(vm) { it.editing }
+        assertEquals(4, vm.ready().layout.staves.size)
+        // Write on the viola staff by touching it (the view model call a touch makes).
+        val viola = vm.ready().score.parts[2].staves[0].id
+        vm.enterAt(viola, Fraction.ZERO, 4)
+        settle(vm) { s -> s.score.parts[2].staves[0].measures[0].voice(0).events.any { it is Chord } }
+        listOf("D", "E", "F").forEach(::press)
+        settle(vm) { s -> s.score.parts[2].staves[0].measures[0].voice(0).events.count { it is Chord } == 4 }
+        snap("src/test/goldens/notation/quartet-edit.png")
+        // Score setup lists the instruments; add a flute.
+        press("More options")
+        compose.onNodeWithText("Score setup").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Move Viola up").assertExistsNow()
+        vm.addPart("flute", 0)
+        settle(vm) { it.score.parts.size == 5 }
+        compose.onNodeWithText("Flute").assertExistsNow()
+        androidx.test.espresso.Espresso.pressBack()
+        compose.waitForIdle()
+        // The viola part on its own, on pages.
+        vm.showPart(vm.ready().score.parts[3].id)
+        settle(vm) { it.partView != null && it.pages != null }
+        assertTrue(vm.ready().pages!!.systems.all { sys -> sys.layout.staves.size <= 1 })
+        snap("src/test/goldens/notation/quartet-viola-part.png")
     }
 
     // ---------------------------------------------------------------- the deck at every size

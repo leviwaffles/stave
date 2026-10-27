@@ -1,6 +1,24 @@
 package com.stave.ui.notation.editor
 
 import com.stave.notation.model.AddGrace
+import com.stave.notation.model.AddPart
+import com.stave.notation.model.ChangeInstrument
+import com.stave.notation.model.DrumMap
+import com.stave.notation.model.Instruments
+import com.stave.notation.model.MovePart
+import com.stave.notation.model.Part
+import com.stave.notation.model.PartFactory
+import com.stave.notation.model.PartLayout
+import com.stave.notation.model.RemovePart
+import com.stave.notation.model.RenamePart
+import com.stave.notation.model.SetConcertPitch
+import com.stave.notation.model.SetPartLayout
+import com.stave.notation.model.SetStaffMove
+import com.stave.notation.model.SetTablature
+import com.stave.notation.model.partOf
+import com.stave.notation.model.sounding
+import com.stave.notation.model.written
+import com.stave.notation.model.writtenKey
 import com.stave.notation.model.AddHairpin
 import com.stave.notation.model.ChordSymbol
 import com.stave.notation.model.ChordSymbolMark
@@ -121,6 +139,12 @@ data class EditorState(
     val targetTremolo: Int = 0,
     val targetDynamic: DynamicType? = null,
     val hasClipboard: Boolean = false,
+    /** The part being written in (or selected): a drum part turns the twelve keys into drums. */
+    val partName: String = "",
+    val percussion: Boolean = false,
+    /** Whether the part has another staff to move notes to (piano, harp). */
+    val multiStaff: Boolean = false,
+    val concertPitch: Boolean = false,
 ) {
     val rangeSelected: Boolean get() = (selection?.events?.size ?: 0) >= 2
     /** What the note-editing buttons (octave, accidentals, respell, tie) would act on. */
@@ -185,8 +209,9 @@ class EditorSession(
         val targets = targetEvents()
         val target = targets.firstOrNull()
         return EditorState(
-            mode, entryMode, cursor, duration, dots, tuplet, chord, grace, slurFrom != null, lastPitch, sel,
-            history.canUndo, history.canRedo, history.undoLabel, history.redoLabel, highlighted, keyAt(focusMeasure()),
+            mode, entryMode, cursor, duration, dots, tuplet, chord, grace, slurFrom != null, score.written(focusPart(), lastPitch), sel,
+            history.canUndo, history.canRedo, history.undoLabel, history.redoLabel, highlighted,
+            focusPart().let { p -> if (p.percussion) KeySignature.C_MAJOR else score.writtenKey(p, focusMeasure()) },
             voice = cursor.voice,
             targetEvent = target?.id,
             focusMeasure = focusMeasure(),
@@ -194,6 +219,10 @@ class EditorSession(
             targetTremolo = (target as? Chord)?.tremolo ?: 0,
             targetDynamic = target?.let { t -> score.markings.filterIsInstance<Dynamic>().firstOrNull { it.event == t.id }?.level },
             hasClipboard = clipboard != null,
+            partName = focusPart().name,
+            percussion = focusPart().percussion,
+            multiStaff = focusPart().staves.size > 1,
+            concertPitch = score.concertPitch,
         )
     }
 
@@ -204,7 +233,8 @@ class EditorSession(
         if (m == InputMode.NOTE) {
             // Note input picks up where the selection was.
             selection?.events?.firstOrNull()?.let { id ->
-                start(id)?.let { cursor = cursor.copy(at = it) }
+                val loc = score.locate(id)
+                start(id)?.let { cursor = Cursor(loc?.staff ?: cursor.staff, loc?.voice ?: cursor.voice, it) }
                 (event(id) as? Chord)?.let { c -> lastPitch = c.sorted.last().pitch }
             }
             selection = null
@@ -267,12 +297,20 @@ class EditorSession(
 
     /** A chromatic key: [pitchClass] 0–11, octave by the nearest-octave rule. */
     fun pitch(pitchClass: Int): Effect {
-        val key = keyAt(focusMeasure())
+        val part = focusPart()
+        // A drum part: the twelve keys are the drum kit.
+        if (part.percussion) {
+            val sound = DrumMap.kit.getOrNull(pitchClass) ?: return Effect.NONE
+            val p = DrumMap.pitch(sound)
+            return if (mode == InputMode.SELECT) selectPitch(p) else enterPitch(p)
+        }
+        // Transposing parts are entered as the player reads them (written pitch), then stored as they sound.
+        val key = score.writtenKey(part, focusMeasure())
         val reference = when {
             mode == InputMode.SELECT -> targetNotes().firstOrNull()?.let { noteById(it) }?.pitch ?: lastPitch
             else -> lastPitch
-        }
-        val p = Spelling.spell(Spelling.nearest(pitchClass, reference.midi), key)
+        }.let { score.written(part, it) }
+        val p = score.sounding(part, Spelling.spell(Spelling.nearest(pitchClass, reference.midi), key))
         return if (mode == InputMode.SELECT) selectPitch(p) else enterPitch(p)
     }
 
@@ -331,8 +369,9 @@ class EditorSession(
     }
 
     /** Note input by touching the staff: a note at [position] (on the timeline) on staff step [step]. */
-    fun enterAt(position: Fraction, step: Int): Effect {
-        val p = pitchAt(position, step)
+    fun enterAt(position: Fraction, step: Int, staff: ElementId = cursor.staff): Effect {
+        if (staff != cursor.staff && score.staff(staff) != null) cursor = Cursor(staff, 0, cursor.at)
+        val p = pitchAt(position, step, staff)
         if (chord) {
             // In chord mode a touch on an existing chord adds to it.
             val existing = voiceEvents().firstOrNull { (s, e) -> s == position && e is Chord && !e.isGrace }?.second
@@ -350,10 +389,12 @@ class EditorSession(
     }
 
     /** The pitch a touch on staff step [step] at [position] means: the line or space, with the key's sharps or flats. */
-    fun pitchAt(position: Fraction, step: Int): Pitch {
+    fun pitchAt(position: Fraction, step: Int, staff: ElementId = cursor.staff): Pitch {
         val measure = Timeline.measureAt(score, position).coerceIn(0, score.measureCount - 1)
-        val written = score.staff(cursor.staff)!!.clefAt(measure).pitchAt(step)
-        return written.copy(alter = keyAt(measure).alterFor(written.step))
+        val part = score.partOf(staff) ?: score.parts.first()
+        if (part.percussion) return DrumMap.pitch(DrumMap.kit.minBy { kotlin.math.abs(it.step - step) })
+        val written = score.staff(staff)!!.clefAt(measure).pitchAt(step)
+        return score.sounding(part, written.copy(alter = score.writtenKey(part, measure).alterFor(written.step)))
     }
 
     /** Moves the cursor (note input) to a position on the timeline. */
@@ -390,7 +431,16 @@ class EditorSession(
     fun accidental(alter: Int): Effect {
         val notes = targetNotes()
         if (notes.isEmpty()) return Effect(message = "Enter or select a note first")
-        if (!run(SetAlter(withTies(notes), alter))) return failed()
+        val part = focusPart()
+        if (score.written(part, Pitch(Step.C, 0, 4)) != Pitch(Step.C, 0, 4)) {
+            // A transposing part: the accidental is on the written note, so work out the sounding pitch for it.
+            val key = nextBatch()
+            withTies(notes).forEach { id ->
+                val n = noteById(id) ?: return@forEach
+                val target = score.sounding(part, score.written(part, n.pitch).withAlter(alter))
+                if (target != n.pitch && !run(Repitch(id, target), key)) return failed()
+            }
+        } else if (!run(SetAlter(withTies(notes), alter))) return failed()
         noteById(notes.last())?.let { lastPitch = it.pitch }
         return soundOf(notes)
     }
@@ -492,8 +542,9 @@ class EditorSession(
         return Effect.NONE
     }
 
-    fun selectMeasure(measure: Int): Effect {
+    fun selectMeasure(measure: Int, staff: ElementId = cursor.staff): Effect {
         if (measure !in 0 until score.measureCount) return Effect.NONE
+        if (staff != cursor.staff && score.staff(staff) != null) cursor = Cursor(staff, 0, cursor.at)
         val events = score.staff(cursor.staff)!!.measures[measure].voice(cursor.voice).events.filter { !it.isGrace }.map { it.id }
         if (events.isEmpty()) return Effect.NONE
         if (mode != InputMode.SELECT) setMode(InputMode.SELECT)
@@ -539,7 +590,9 @@ class EditorSession(
      */
     fun dragPitch(noteId: ElementId, original: Pitch, steps: Int, dragId: Long): Effect {
         val at = score.locateNote(noteId) ?: return Effect.NONE
-        val target = Spelling.transposeDiatonic(original, steps, keyAt(at.measure))
+        val part = score.partOf(at.staff) ?: score.parts.first()
+        // By step in the key the player reads (for transposing parts, the written key).
+        val target = if (part.percussion) return Effect.NONE else score.sounding(part, Spelling.transposeDiatonic(score.written(part, original), steps, score.writtenKey(part, at.measure)))
         if (noteById(noteId)?.pitch == target) return Effect.NONE
         if (target.midi !in 12..120) return Effect.NONE
         if (!run(Repitch(noteId, target), "+drag:$dragId")) return failed()
@@ -965,12 +1018,70 @@ class EditorSession(
     }
 
     /** Selects the whole staff (a double tap). */
-    fun selectStaff(): Effect {
+    fun selectStaff(staff: ElementId = cursor.staff): Effect {
+        if (staff != cursor.staff && score.staff(staff) != null) cursor = Cursor(staff, 0, cursor.at)
         val events = score.staff(cursor.staff)!!.measures.flatMap { it.voice(cursor.voice).events }.filter { !it.isGrace }.map { it.id }
         if (mode != InputMode.SELECT) setMode(InputMode.SELECT)
         selection = Selection(events)
         return Effect.NONE
     }
+
+    // ============================================================ instruments and parts
+
+    /** The staff R2–R6 act on: the selection's, or the cursor's. */
+    private fun focusStaff(): ElementId = (if (mode == InputMode.SELECT) selection?.events?.firstOrNull()?.let { score.locate(it)?.staff } else null) ?: cursor.staff
+
+    private fun focusPart(): Part = score.partOf(focusStaff()) ?: score.parts.first()
+
+    /** Moves the selected chords to the staff above (−1) or below (+1) in their part, or back (0). */
+    fun crossStaff(move: Int): Effect {
+        val chords = selectedEvents().filterIsInstance<Chord>().ifEmpty { targetEvents().filterIsInstance<Chord>() }
+        if (chords.isEmpty()) return noTarget()
+        val next = if (chords.all { it.staffMove == move }) 0 else move
+        return if (run(SetStaffMove(chords.map { it.id }, next))) Effect.NONE else failed()
+    }
+
+    fun addPart(instrument: String, index: Int = score.parts.size): Effect {
+        val def = Instruments.byId(instrument) ?: return Effect(message = "Unknown instrument")
+        val sameKind = score.parts.count { it.instrument == def.id }
+        val name = if (sameKind > 0) "${def.name} ${sameKind + 1}" else def.name
+        return if (run(AddPart(PartFactory.part(def, score, ids, name), index))) Effect.NONE else failed()
+    }
+
+    fun removePart(part: ElementId): Effect = if (run(RemovePart(part))) Effect.NONE.also { validate() } else failed()
+    fun movePart(part: ElementId, index: Int): Effect = if (run(MovePart(part, index))) Effect.NONE else failed()
+    fun renamePart(part: ElementId, name: String, abbreviation: String): Effect = if (run(RenamePart(part, name, abbreviation))) Effect.NONE else failed()
+    fun changeInstrument(part: ElementId, instrument: String): Effect = if (run(ChangeInstrument(part, instrument, ids.next()))) Effect.NONE.also { validate() } else failed()
+    fun setTablature(part: ElementId, on: Boolean): Effect {
+        val p = score.parts.firstOrNull { it.id == part } ?: return Effect.NONE
+        val tuning = Instruments.byId(p.instrument)?.tab ?: Instruments.byId("guitar")!!.tab
+        return if (run(SetTablature(part, if (on) tuning else null))) Effect.NONE else failed()
+    }
+    fun setConcertPitch(on: Boolean): Effect = if (run(SetConcertPitch(on))) Effect.NONE else failed()
+
+    /** A line or page break in one part's own layout (shown when that part is viewed on its own). */
+    fun togglePartBreak(part: ElementId, page: Boolean): Effect {
+        val m = selectedMeasures().maxOrNull() ?: focusMeasure()
+        val layout = score.partLayouts[part.value.toString()] ?: PartLayout()
+        val changed = if (page) layout.copy(pageBreaks = layout.pageBreaks.toggle(m), systemBreaks = layout.systemBreaks - m)
+        else layout.copy(systemBreaks = layout.systemBreaks.toggle(m), pageBreaks = layout.pageBreaks - m)
+        return if (run(SetPartLayout(part, changed))) Effect.NONE else failed()
+    }
+
+    /** A part's own page style. */
+    fun partStyle(part: ElementId, style: ScoreStyle?): Effect {
+        val layout = score.partLayouts[part.value.toString()] ?: PartLayout()
+        return if (run(SetPartLayout(part, layout.copy(style = style)), "partstyle")) Effect.NONE else failed()
+    }
+
+    /** Line and page breaks after the focus bar in a part's own layout. */
+    fun partBreakAt(part: ElementId): Pair<Boolean, Boolean> {
+        val m = selectedMeasures().maxOrNull() ?: focusMeasure()
+        val layout = score.partLayouts[part.value.toString()] ?: return false to false
+        return (m in layout.systemBreaks) to (m in layout.pageBreaks)
+    }
+
+    private fun Set<Int>.toggle(m: Int) = if (m in this) this - m else this + m
 
     // ============================================================ helpers
 
@@ -1058,6 +1169,7 @@ class EditorSession(
 
     /** After undo or an edit elsewhere: drop references to things that are gone, keep the cursor in the score. */
     private fun validate() {
+        if (score.staff(cursor.staff) == null) cursor = Cursor(score.parts.first().staves.first().id, 0, cursor.at)
         if (lastEvent != null && event(lastEvent!!) == null) { lastEvent = null; lastNotes = emptyList() }
         lastNotes = lastNotes.filter { noteById(it) != null }
         if (slurFrom != null && event(slurFrom!!) == null) slurFrom = null

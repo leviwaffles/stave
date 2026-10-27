@@ -73,7 +73,36 @@ data class SystemLayout(
     /** Ink extents above and below the staff (top is negative when things stick out above). */
     val top: Double,
     val bottom: Double,
-)
+    /** The staves in this system, top to bottom, with where each sits (empty: one staff at y = 0). */
+    val staves: List<StaffBand> = emptyList(),
+    /** Notes drawn in a warning colour (out of the instrument's range), and patches drawn in paper colour. */
+    val tints: Map<ElementId, Tint> = emptyMap(),
+) {
+    /** The band for [staff], or the only staff. */
+    fun band(staff: ElementId): StaffBand? = staves.firstOrNull { it.staff == staff }
+
+    /** The staff band nearest y (in this system's spaces). */
+    fun bandAt(y: Double): StaffBand? = staves.filter { !it.tab }.minByOrNull { b -> if (y in b.y - 2.5..b.y + b.height + 2.5) 0.0 else minOf(kotlin.math.abs(y - b.y), kotlin.math.abs(y - b.y - b.height)) }
+}
+
+/** A staff within a system: its top line at [y]; tablature staves are [height] tall with wider-spaced lines. */
+data class StaffBand(val staff: ElementId, val part: ElementId, val y: Double, val tab: Boolean = false, val height: Double = 4.0)
+
+/** Colours the painter applies by owner: range warnings, and white patches behind tab numbers. */
+enum class Tint { CAUTION, OUT_OF_RANGE, PAPER }
+
+/** Owner id for patches painted in the paper colour. */
+val PAPER_ID = ElementId(Long.MIN_VALUE + 7)
+
+
+/** The same drawing moved [dy] spaces down. */
+fun Drawable.shiftedY(dy: Double): Drawable = if (dy == 0.0) this else when (this) {
+    is GlyphItem -> copy(y = y + dy)
+    is LineItem -> copy(y1 = y1 + dy, y2 = y2 + dy)
+    is PolygonItem -> copy(points = points.map { (x, y) -> x to (y + dy) })
+    is CurveItem -> copy(y1 = y1 + dy, y2 = y2 + dy)
+    is TextItem -> copy(y = y + dy)
+}
 
 /** The same drawing moved [dx] spaces to the right. */
 fun Drawable.shifted(dx: Double): Drawable = when (this) {

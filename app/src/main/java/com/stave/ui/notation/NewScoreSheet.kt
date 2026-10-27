@@ -41,6 +41,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.stave.data.notation.NotationRepository
 import com.stave.notation.model.Clef
+import com.stave.notation.model.Instruments
+import com.stave.notation.model.Templates
+import com.stave.notation.model.forInstruments
 import com.stave.notation.model.Fraction
 import com.stave.notation.model.KeySignature
 import com.stave.notation.model.Mode
@@ -78,6 +81,9 @@ data class NewScoreForm(
     val bars: Int = 32,
     /** Start from the built-in "Ode to Joy" instead of empty bars. */
     val sample: Boolean = false,
+    /** A line-up from the templates (null: a single staff with [clef]); "solo" uses [solo]. */
+    val template: String? = null,
+    val solo: String = "piano",
 ) {
     val key get() = KeySignature(fifths, mode)
     val pickup: Fraction? get() = if (pickupBeats == 0) null else time.beat * pickupBeats
@@ -102,11 +108,14 @@ class NewScoreViewModel @Inject constructor(private val notation: NotationReposi
         viewModelScope.launch {
             val f = _form.value
             val ids = NotationRepository.ids
-            val score = if (f.sample) Samples.odeToJoy(ids) else Scores.singleStaff(
-                ids,
-                ScoreInfo(title = f.title.trim().ifEmpty { "Untitled score" }, composer = f.composer.trim()),
-                clef = f.clef, key = f.key, time = f.time, tempo = Tempo(f.bpm), measures = f.bars + if (f.pickup != null) 1 else 0, pickup = f.pickup,
-            )
+            val info = ScoreInfo(title = f.title.trim().ifEmpty { "Untitled score" }, composer = f.composer.trim())
+            val bars = f.bars + if (f.pickup != null) 1 else 0
+            val template = f.template?.let { id -> Templates.all.firstOrNull { it.id == id } }
+            val score = when {
+                f.sample -> Samples.odeToJoy(ids)
+                template != null -> Scores.forInstruments(ids, info, if (template.id == "solo") listOf(f.solo) else template.instruments, f.key, f.time, Tempo(f.bpm), bars, f.pickup)
+                else -> Scores.singleStaff(ids, info, clef = f.clef, key = f.key, time = f.time, tempo = Tempo(f.bpm), measures = bars, pickup = f.pickup)
+            }
             val id = runCatching { notation.create(score) }.getOrNull()
             _busy.value = false
             id?.let(onCreated)
@@ -161,11 +170,22 @@ fun NewScoreSheet(viewModel: NewScoreViewModel, onDismiss: () -> Unit, onCreated
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                 )
 
-                Label("Clef")
+                Label("Instruments")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(Clef.TREBLE to "Treble", Clef.BASS to "Bass", Clef.ALTO to "Alto", Clef.TENOR to "Tenor", Clef.TREBLE_8VB to "Treble 8vb").forEach { (c, label) ->
-                        StaveChip(label, f.clef == c, { viewModel.update { it.copy(clef = c) } })
+                    StaveChip("One staff", f.template == null, { viewModel.update { it.copy(template = null) } })
+                    Templates.all.forEach { t -> StaveChip(t.name, f.template == t.id, { viewModel.update { it.copy(template = t.id) } }) }
+                }
+                when (f.template) {
+                    null -> {
+                        Label("Clef")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(Clef.TREBLE to "Treble", Clef.BASS to "Bass", Clef.ALTO to "Alto", Clef.TENOR to "Tenor", Clef.TREBLE_8VB to "Treble 8vb").forEach { (c, label) ->
+                                StaveChip(label, f.clef == c, { viewModel.update { it.copy(clef = c) } })
+                            }
+                        }
                     }
+                    "solo" -> InstrumentMenu(Instruments.byId(f.solo)?.name ?: "Choose", { id -> viewModel.update { it.copy(solo = id) } })
+                    else -> Text(Templates.all.first { it.id == f.template }.instruments.mapNotNull { Instruments.byId(it)?.name }.distinct().joinToString(", "), style = SubtleText)
                 }
 
                 Label("Key")

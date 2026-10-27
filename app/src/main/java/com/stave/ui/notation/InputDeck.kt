@@ -77,6 +77,7 @@ import com.stave.notation.engrave.smufl.Glyph
 import com.stave.notation.model.Clef
 import com.stave.notation.model.DurationType
 import com.stave.notation.model.DynamicType
+import com.stave.notation.model.DrumMap
 import com.stave.notation.model.ElementId
 import com.stave.notation.model.Fraction
 import com.stave.notation.model.Interval
@@ -273,8 +274,14 @@ private fun row1(e: EditorState, a: DeckActions, openTuplets: () -> Unit): List<
     )
 }
 
+private val DRUM_CODES = mapOf(36 to "BD", 38 to "SD", 37 to "SS", 42 to "HH", 46 to "OH", 44 to "PH", 49 to "CR", 51 to "RD", 53 to "RB", 50 to "T1", 47 to "T2", 41 to "FT")
+
 /** Row 2: the twelve chromatic keys, spelled for the key at the cursor. */
 private fun row2(e: EditorState, a: DeckActions): List<DeckKey> {
+    // A drum part: the twelve keys are the kit, in its usual order.
+    if (e.percussion) return DrumMap.kit.mapIndexed { i, d ->
+        DeckKey(d.name, Face.Words(d.short.take(6).lowercase(), DRUM_CODES[d.midi] ?: "?"), { a.pitch(i) }, tone = Tone.WHITE_KEY)
+    }
     val inKey = e.key.scalePitchClasses
     val last = Math.floorMod(e.lastPitch.midi, 12)
     return (0 until 12).map { pc ->

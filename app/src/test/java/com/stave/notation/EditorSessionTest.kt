@@ -14,6 +14,7 @@ import com.stave.notation.model.Rest
 import com.stave.notation.model.Score
 import com.stave.notation.model.ScoreInfo
 import com.stave.notation.model.Scores
+import com.stave.notation.model.forInstruments
 import com.stave.notation.model.Slur
 import com.stave.notation.model.Tie
 import com.stave.ui.notation.editor.EditListener
@@ -391,5 +392,70 @@ class EditorSessionTest {
         assertEquals(com.stave.notation.model.StemDirection.AUTO, s.score.chords(0)[0].stem)
         s.selectStaff()
         assertTrue(s.state.selection!!.events.size > 4)
+    }
+
+    // ---------------------------------------------------------------- Phase 5: instruments
+
+    private fun ensemble(vararg instruments: String): EditorSession {
+        val ids = IdSource.counter()
+        val score = Scores.forInstruments(ids, ScoreInfo("E"), instruments.toList(), measures = 2)
+        return EditorSession(History(score), IdSource.counter(100_000), log) { now += 10_000; now }
+    }
+
+    @Test fun `a clarinet is written as its player reads it`() {
+        val s = ensemble("clarinet")
+        // Concert C major is D major for a B♭ clarinet: the deck is spelled in D.
+        assertEquals(KeySignature(2), s.state.key)
+        s.pitch(D) // written D5 (nearest the middle line)
+        val stored = s.score.parts[0].staves[0].measures[0].voice(0).events.filterIsInstance<Chord>().single().notes.single().pitch
+        assertEquals("C5", stored.toString()) // sounds a tone lower
+        assertEquals(2, Math.floorMod(s.state.lastPitch.midi, 12)) // the D key shows as last pressed
+        s.accidental(1) // written D♯ → sounding C♯
+        assertEquals("C♯5", s.score.parts[0].staves[0].measures[0].voice(0).events.filterIsInstance<Chord>().single().notes.single().pitch.toString())
+        s.setConcertPitch(true)
+        assertEquals(KeySignature.C_MAJOR, s.state.key)
+    }
+
+    @Test fun `drum parts enter drums, and touches choose the staff`() {
+        val s = ensemble("piano", "drum-kit")
+        // Touch the lower piano staff: the note goes there, by the bass clef.
+        val bass = s.score.parts[0].staves[1].id
+        s.enterAt(Fraction.ZERO, 4, bass) // middle line of the bass clef: D3
+        assertEquals("D3", s.score.parts[0].staves[1].measures[0].voice(0).events.filterIsInstance<Chord>().single().notes.single().pitch.toString())
+        assertEquals(bass, s.state.cursor.staff)
+        // Over to the drums.
+        val drums = s.score.parts[1].staves[0].id
+        s.enterAt(Fraction.ZERO, 5, drums) // the snare's space
+        assertTrue(s.state.percussion)
+        s.pitch(3) // the fourth key: closed hi-hat
+        val hits = s.score.parts[1].staves[0].measures[0].voice(0).events.filterIsInstance<Chord>().map { it.notes.single().pitch.midi }
+        assertEquals(listOf(38, 42), hits)
+    }
+
+    @Test fun `cross-staff notes and part changes`() {
+        val s = ensemble("piano")
+        s.pitch(C)
+        val c = s.score.parts[0].staves[0].measures[0].voice(0).events.filterIsInstance<Chord>().single()
+        s.select(c.id)
+        assertTrue(s.state.multiStaff)
+        s.crossStaff(1)
+        assertEquals(1, (s.score.parts[0].staves[0].measures[0].voice(0).events[0] as Chord).staffMove)
+        s.crossStaff(1) // again: back
+        assertEquals(0, (s.score.parts[0].staves[0].measures[0].voice(0).events[0] as Chord).staffMove)
+        s.addPart("violin", 0)
+        assertEquals(listOf("Violin", "Piano"), s.score.parts.map { it.name })
+        s.movePart(s.score.parts[0].id, 1)
+        assertEquals(listOf("Piano", "Violin"), s.score.parts.map { it.name })
+        s.changeInstrument(s.score.parts[1].id, "cello")
+        assertEquals("Cello", s.score.parts[1].name)
+        s.removePart(s.score.parts[1].id)
+        assertEquals(1, s.score.parts.size)
+        s.undo()
+        assertEquals(2, s.score.parts.size)
+        // Each part keeps its own breaks.
+        val part = s.score.parts[1].id
+        s.togglePartBreak(part, page = false)
+        assertTrue(s.score.partLayouts[part.value.toString()]!!.systemBreaks.isNotEmpty())
+        assertTrue(s.score.measures.none { it.systemBreak })
     }
 }
