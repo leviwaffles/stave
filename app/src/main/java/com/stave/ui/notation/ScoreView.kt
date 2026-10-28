@@ -117,6 +117,9 @@ class ScoreScene private constructor(val lines: List<PlacedLine>, val pages: Lis
 }
 
 /** What touching the score does while editing; null for reading. */
+/** Where playback is ([at], from the start of the score) and where each bar starts. */
+class Playhead(val at: Fraction, val starts: List<Fraction>)
+
 class ScoreEditing(
     val mode: InputMode,
     /** Bar starts plus the score's end, to turn columns into positions. */
@@ -161,6 +164,8 @@ fun ScoreView(
     accent: Color = ink,
     editing: ScoreEditing? = null,
     desk: Color = paper,
+    /** Playback's position: a line across the system, kept in view. */
+    playhead: Playhead? = null,
 ) {
     val context = LocalContext.current
     val painter = remember(context) { SystemPainter(context) }
@@ -204,6 +209,29 @@ fun ScoreView(
             val bar = editing.starts.indexOfLast { it <= at }.coerceAtMost(editing.starts.size - 2).coerceAtLeast(0)
             scene.lineFor(bar)?.let { line -> line to ScoreGeometry.cursorX(line.layout, editing.starts, at) }
         }
+        // Playback: a line across the whole system at the sounding position.
+        val playLine = playhead?.let { ph ->
+            val bar = ph.starts.indexOfLast { it <= ph.at }.coerceAtMost(ph.starts.size - 2).coerceAtLeast(0)
+            scene.lineFor(bar)?.let { line -> line to ScoreGeometry.cursorX(line.layout, ph.starts, ph.at) }
+        }
+        // Follow it: turn the page (or scroll on) before it reaches the edge.
+        LaunchedEffect(playLine?.first, (playLine?.second?.div(4))?.toInt(), viewW, viewH, paged) {
+            val (line, x) = playLine ?: return@LaunchedEffect
+            val px = margin + ((line.x + x) * space).toFloat() - scrollX
+            if (maxX > 0 && (px < 0 || px > viewW * 0.8f)) {
+                val target = (margin + ((line.x + x) * space).toFloat() - viewW * 0.15f).coerceIn(0f, maxX)
+                launch { Animatable(scrollX).animateTo(target, com.stave.ui.theme.StaveMotion.snappy()) { scrollX = value.coerceIn(0f, maxX) } }
+            }
+            if (paged) {
+                val top = margin + ((line.y + line.layout.top) * space).toFloat() - scrollY
+                val bottom = margin + ((line.y + line.layout.bottom) * space).toFloat() - scrollY
+                if (top < 0 || bottom > viewH) {
+                    val target = (margin + ((line.y + line.layout.top) * space).toFloat() - viewH / 6f).coerceIn(0f, maxY)
+                    Animatable(scrollY).animateTo(target, com.stave.ui.theme.StaveMotion.calm()) { scrollY = value.coerceIn(0f, maxY) }
+                }
+            }
+        }
+
         // Keep it in view: when it drifts out of the middle of the screen, glide it back in.
         LaunchedEffect(cursorLine?.second, cursorLine?.first?.y, viewW, viewH, paged) {
             val (line, cx) = cursorLine ?: return@LaunchedEffect
@@ -404,6 +432,13 @@ fun ScoreView(
                 drawIntoCanvas { c ->
                     painter.paint(c.nativeCanvas, line.layout, ox, oy, space, ink.toArgb(), highlighted, accent.toArgb(), visibleLeft = 0f, visibleRight = size.width, paper = paper.toArgb())
                 }
+            }
+            playLine?.let { (line, x) ->
+                val px = originX + ((line.x + x + 0.6) * space).toFloat()
+                val top = originY + ((line.y + line.layout.top + 0.5) * space).toFloat()
+                val bottom = originY + ((line.y + line.layout.bottom - 0.5) * space).toFloat()
+                drawRect(accent.copy(alpha = 0.16f), Offset(px - space * 0.9f, top), Size(space * 1.8f, bottom - top))
+                drawRect(accent, Offset(px - space * 0.1f, top), Size(space * 0.2f, bottom - top))
             }
             placing?.let { p ->
                 val ox = originX + (p.line.x * space).toFloat(); val oy = originY + ((p.line.y + p.by) * space).toFloat()

@@ -15,6 +15,8 @@ android {
     compileSdk {
         version = release(37)
     }
+    // The NDK that built :notation:synth; also strips its debug symbols from the app.
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "com.stave"
@@ -124,6 +126,7 @@ dependencies {
     implementation(libs.androidx.work.runtime)
     // The notation editor's engine (pure Kotlin modules).
     implementation(project(":notation:engrave"))
+    implementation(project(":notation:synth"))
     implementation(libs.androidx.glance.appwidget)
     // Installs the baseline profile (src/main/baseline-prof.txt) on devices without Play Store compilation.
     implementation(libs.androidx.profileinstaller)

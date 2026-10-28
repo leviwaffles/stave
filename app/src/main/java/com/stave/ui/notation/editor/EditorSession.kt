@@ -1059,6 +1059,10 @@ class EditorSession(
     }
     fun setConcertPitch(on: Boolean): Effect = if (run(SetConcertPitch(on))) Effect.NONE else failed()
 
+    /** A part's mixer strip. Moving a slider makes one undo step, not one per nudge. */
+    fun setMix(part: ElementId, mix: com.stave.notation.model.PartMix): Effect =
+        if (run(com.stave.notation.model.SetPartMix(part, mix), "mix:${part.value}")) Effect.NONE else failed()
+
     /** A line or page break in one part's own layout (shown when that part is viewed on its own). */
     fun togglePartBreak(part: ElementId, page: Boolean): Effect {
         val m = selectedMeasures().maxOrNull() ?: focusMeasure()

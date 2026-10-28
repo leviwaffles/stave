@@ -5,6 +5,15 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.stave.data.audio.NotePreview
+import com.stave.data.audio.ScorePlayer
+import com.stave.notation.model.PartMix
+import com.stave.notation.model.Timeline
+import com.stave.notation.model.mixOf
+import com.stave.notation.model.partOf
+import com.stave.notation.playback.Interpreter
+import com.stave.notation.playback.Performance
+import com.stave.notation.playback.PlayOptions
+import com.stave.notation.playback.Strip
 import com.stave.data.notation.NotationRepository
 import com.stave.data.settings.SettingsStore
 import com.stave.domain.repository.ScoreRepository
@@ -77,6 +86,18 @@ sealed interface NotationUi {
     data class Failed(val message: String) : NotationUi
 }
 
+/** Playback controls: whether it is playing, the options strip, and the sounds' state. */
+data class PlaybackUi(
+    val playing: Boolean = false,
+    /** The strip of playback options under the top bar. */
+    val panel: Boolean = false,
+    val tempoPercent: Int = 100,
+    val loop: Boolean = false,
+    val metronome: Boolean = false,
+    val countIn: Boolean = false,
+    val sounds: ScorePlayer.Sounds = ScorePlayer.Sounds.NOT_LOADED,
+)
+
 /**
  * A composed score, for reading and editing. Every edit is written to the score's journal as it
  * happens (so nothing is lost if the app is killed), with a full snapshot every so often, when
@@ -89,6 +110,7 @@ class NotationViewModel @AssistedInject constructor(
     private val notation: NotationRepository,
     private val preview: NotePreview,
     private val settings: SettingsStore,
+    private val player: ScorePlayer,
 ) : ViewModel(), EditListener, DeckActions {
     @AssistedFactory
     interface Factory { fun create(scoreId: Long): NotationViewModel }
@@ -99,6 +121,17 @@ class NotationViewModel @AssistedInject constructor(
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     /** Short explanations when an action can't be done ("There isn't room for that tuplet…"). */
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private val _playback = MutableStateFlow(PlaybackUi())
+    val playback: StateFlow<PlaybackUi> = _playback.asStateFlow()
+
+    private val _playhead = MutableStateFlow<Fraction?>(null)
+    /** Where playback is in the score (from its start), for the cursor; null when stopped. */
+    val playhead: StateFlow<Fraction?> = _playhead.asStateFlow()
+    private var performance: Performance? = null
+    private var playStarts: List<Fraction> = emptyList()
+    /** Counts runs of playback, so a finished old run can't mark a newer one stopped. */
+    @Volatile private var playRun = 0
 
     private var entry: LibraryScore? = null
     private var store: DocumentStore? = null
@@ -125,6 +158,14 @@ class NotationViewModel @AssistedInject constructor(
     private var laidOut: LaidOut? = null
 
     init {
+        player.attach()
+        viewModelScope.launch { player.sounds.collect { s -> _playback.value = _playback.value.copy(sounds = s) } }
+        viewModelScope.launch {
+            player.heard.collect { tick ->
+                val perf = performance
+                _playhead.value = if (tick == null || perf == null) null else perf.positionAt(tick)?.let { (m, off) -> playStarts.getOrNull(m)?.plus(off) }
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) { for (save in saves) runCatching { save() }.onFailure { Log.w(TAG, "save failed", it) } }
         viewModelScope.launch {
             settings.settings.collect { s ->
@@ -280,17 +321,119 @@ class NotationViewModel @AssistedInject constructor(
     }
 
     /** Plays notes without changing anything (a preview while touching the staff). */
-    fun audition(midis: List<Int>) { if (soundOn && editing) preview.play(midis) }
+    fun audition(midis: List<Int>) { if (soundOn && editing) sound(midis) }
+
+    /** Notes in the instrument's own sound once the sounds are loaded; the simple tone until then. */
+    private fun sound(midis: List<Int>) {
+        val s = session
+        val score = s?.score
+        val part = score?.let { sc -> sc.partOf(s.state.cursor.staff)?.let { p -> sc.parts.indexOf(p) } }
+        val voice = if (score != null && part != null && part >= 0) Interpreter.sounds(score)[part] else null
+        val played = voice != null && player.preview(voice.channel, voice.program, voice.percussion, midis)
+        if (!played) preview.play(midis)
+    }
+
 
     /** The screen is going to the background: make sure everything is on disk. */
     fun flush() = snapshotNow()
+
+    // ================================================================ playback
+
+    fun togglePlay() = if (_playback.value.playing) stopPlayback() else play()
+
+    /**
+     * Plays from the selection, else the note-input cursor, else the start. With Loop on it
+     * repeats the selected bars (or the whole score) until stopped.
+     */
+    fun play(at: Fraction? = null) {
+        val s = session ?: return
+        val score = s.score
+        val state = s.state
+        val options = _playback.value
+        _playback.value = options.copy(playing = true, panel = true)
+        val run = ++playRun
+        viewModelScope.launch {
+            val perf = withContext(Dispatchers.Default) { Interpreter.perform(score) }
+            val starts = Timeline.starts(score)
+            performance = perf
+            playStarts = starts
+            val selected = if (editing) state.selection?.events.orEmpty().mapNotNull { positionOf(score, starts, it) } else emptyList()
+            val begin = at ?: selected.minOrNull() ?: if (editing && state.mode == InputMode.NOTE) state.cursor.at else Fraction.ZERO
+            val from = tickAt(perf, score, begin) ?: 0L
+            val loop = if (!options.loop) null else if (selected.size >= 2) {
+                val first = Timeline.measureAt(score, selected.min())
+                val last = Timeline.measureAt(score, selected.max())
+                val a = perf.tickOf(first) ?: 0L
+                val lastBar = perf.bars.firstOrNull { it.measure == last && it.end > a }
+                if (lastBar != null) a..lastBar.end else null
+            } else 0L..perf.endTick
+            val play = PlayOptions(
+                fromTick = from,
+                loop = loop,
+                tempoScale = options.tempoPercent / 100.0,
+                countIn = options.countIn,
+                metronome = options.metronome,
+                mixer = score.parts.map { score.mixOf(it).toStrip() },
+            )
+            if (run != playRun) return@launch
+            player.play(perf, play) { if (run == playRun) _playback.value = _playback.value.copy(playing = false) }
+        }
+    }
+
+    fun stopPlayback() {
+        playRun++
+        player.stop()
+        _playback.value = _playback.value.copy(playing = false)
+    }
+
+    fun setPlaybackPanel(open: Boolean) { _playback.value = _playback.value.copy(panel = open) }
+
+    /** Tempo as a percentage of the written one (25 to 200). Takes effect from the next Play. */
+    fun setTempoPercent(percent: Int) = changePlayback { it.copy(tempoPercent = percent.coerceIn(25, 200)) }
+    fun setLoop(on: Boolean) = changePlayback { it.copy(loop = on) }
+    fun setMetronome(on: Boolean) = changePlayback { it.copy(metronome = on) }
+    fun setCountIn(on: Boolean) = changePlayback { it.copy(countIn = on) }
+
+    /** Options change while playing: carry on from where the listener is with the new settings. */
+    private inline fun changePlayback(change: (PlaybackUi) -> PlaybackUi) {
+        val before = _playback.value
+        _playback.value = change(before)
+        if (before.playing && _playback.value != before) {
+            val at = _playhead.value
+            player.stop()
+            play(at)
+        }
+    }
+
+    /** A part's mixer strip: saved with the score, and heard at once while playing. */
+    fun setMix(part: ElementId, mix: PartMix) {
+        act { it.setMix(part, mix) }
+        val score = session?.score ?: return
+        player.levels(Interpreter.sounds(score).map { it.channel }, score.parts.map { score.mixOf(it).toStrip() })
+    }
+
+    private fun PartMix.toStrip() = Strip(volume, pan, mute, solo)
+
+    /** Where event [id] starts, counted from the start of the score. */
+    private fun positionOf(score: Score, starts: List<Fraction>, id: ElementId): Fraction? {
+        val loc = score.locate(id) ?: return null
+        val staff = score.staff(loc.staff) ?: return null
+        val pos = staff.measures[loc.measure].voice(loc.voice).timed().getOrNull(loc.index)?.first ?: return null
+        return starts[loc.measure] + pos
+    }
+
+    private fun tickAt(perf: Performance, score: Score, at: Fraction): Long? {
+        if (score.measureCount == 0) return null
+        val m = Timeline.measureAt(score, at).coerceAtMost(score.measureCount - 1)
+        return perf.tickOf(m, at - Timeline.starts(score)[m])
+    }
 
     private inline fun act(block: (EditorSession) -> Effect) {
         val s = session ?: return
         val started = SystemClock.uptimeMillis()
         val effect = block(s)
         lastEditMs = SystemClock.uptimeMillis() - started
-        if (effect.sound.isNotEmpty() && soundOn) preview.play(effect.sound)
+        if (effect.sound.isNotEmpty() && soundOn) sound(effect.sound)
         effect.message?.let { _messages.tryEmit(it) }
         publish(started)
     }
@@ -371,6 +514,8 @@ class NotationViewModel @AssistedInject constructor(
     }
 
     override fun onCleared() {
+        player.stop()
+        player.detach()
         if (previewOpen) { preview.close(); previewOpen = false }
         val e = entry; val st = store; val score = session?.score
         if (e != null && st != null && score != null) {

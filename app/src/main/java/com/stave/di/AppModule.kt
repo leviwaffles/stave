@@ -36,4 +36,5 @@ abstract class RepositoryModule {
     @Binds abstract fun collections(impl: CollectionRepositoryImpl): CollectionRepository
     @Binds abstract fun annotations(impl: com.stave.data.repository.AnnotationRepositoryImpl): com.stave.domain.repository.AnnotationRepository
     @Binds abstract fun settings(impl: SettingsRepository): SettingsStore
+    @Binds abstract fun sounds(impl: com.stave.data.audio.NativeSoundBank): com.stave.data.audio.SoundBank
 }

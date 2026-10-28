@@ -234,6 +234,8 @@ data class Score(
     val concertPitch: Boolean = false,
     /** Each part's own layout when shown on its own, by part id. */
     val partLayouts: Map<String, PartLayout> = emptyMap(),
+    /** Each part's mixer strip for playback, by part id. */
+    val mixer: Map<String, PartMix> = emptyMap(),
 ) {
     init {
         require(measures.isNotEmpty()) { "A score has at least one measure" }

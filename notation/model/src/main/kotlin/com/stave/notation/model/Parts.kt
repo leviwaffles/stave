@@ -221,3 +221,18 @@ object Keys {
         return KeySignature(fifths, key.mode)
     }
 }
+
+/** A part's mixer settings: volume 0..1, pan −1 (left) .. 1 (right), mute and solo. */
+@Serializable
+data class PartMix(val volume: Float = 0.8f, val pan: Float = 0f, val mute: Boolean = false, val solo: Boolean = false)
+
+/** Sets a part's mixer strip (kept with the score, so it plays back the same next time). */
+@Serializable
+@SerialName("partMix")
+data class SetPartMix(val part: ElementId, val mix: PartMix) : Command {
+    override val label get() = "Mixer"
+    override fun apply(score: Score) = score.copy(mixer = score.mixer + (part.value.toString() to mix))
+}
+
+/** The mixer strip of [part] (default when never set). */
+fun Score.mixOf(part: Part): PartMix = mixer[part.id.value.toString()] ?: PartMix()

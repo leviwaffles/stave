@@ -50,6 +50,16 @@ object Interpreter {
     const val DRUM_CHANNEL = 9
 
     fun perform(score: Score): Performance = Run(score).build()
+
+    /** Each part's channel and sound: drums on channel 10 (9 counting from 0), the rest in turn on the other 15. */
+    fun sounds(score: Score): List<PartSound> {
+        val free = (0..15).filter { it != DRUM_CHANNEL }
+        var next = 0
+        return score.parts.map { p ->
+            if (p.percussion) PartSound(DRUM_CHANNEL, 0, true)
+            else PartSound(free[next++ % free.size], p.program.coerceIn(0, 127), false)
+        }
+    }
 }
 
 private class Run(val score: Score) {
@@ -61,15 +71,7 @@ private class Run(val score: Score) {
         Repeats.unroll(score).map { m -> PlayedBar(m, t, score.lengthOf(m).toTicksRounded()).also { t += it.length } }
     }
 
-    /** Each part's channel: drums on 9, others in turn on the remaining 15. */
-    val sounds: List<PartSound> = run {
-        val free = (0..15).filter { it != Interpreter.DRUM_CHANNEL }
-        var next = 0
-        score.parts.map { p ->
-            if (p.percussion) PartSound(Interpreter.DRUM_CHANNEL, 0, true)
-            else PartSound(free[next++ % free.size], p.program.coerceIn(0, 127), false)
-        }
-    }
+    val sounds: List<PartSound> = Interpreter.sounds(score)
 
     /** One played instance of an event. */
     class Occ(val part: Int, val event: Event, val tick: Long, val length: Long, val measure: Int)

@@ -66,6 +66,8 @@ class NotationEditorTest {
 
     /** View models live in a store that's cleared after each test, as an activity would, so nothing runs on into later tests. */
     private val store = androidx.lifecycle.ViewModelStore()
+    private val sounds = com.stave.FakeSoundBank()
+    private val player = com.stave.data.audio.ScorePlayer(sounds)
 
     @After fun tearDown() { store.clear(); env.close() }
 
@@ -76,7 +78,7 @@ class NotationEditorTest {
         val vm = androidx.lifecycle.ViewModelProvider.create(store, object : androidx.lifecycle.ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
-                NotationViewModel(id, env.scores, repo, NotePreview(), InMemorySettingsStore(AppSettings(haptics = false, notePreview = false))) as T
+                NotationViewModel(id, env.scores, repo, NotePreview(), InMemorySettingsStore(AppSettings(haptics = false, notePreview = false)), player) as T
         })[NotationViewModel::class.java]
         compose.setContent { StaveTheme(darkTheme = dark) { CompositionLocalProvider(LocalHapticsEnabled provides false) { NotationScreen(vm, onBack = {}) } } }
         poll { vm.ui.value !is NotationUi.Loading }
@@ -266,6 +268,44 @@ class NotationEditorTest {
         settle(vm) { it.title == "Nocturne" }
         poll { runBlocking { env.scores.getScore(vm.scoreId)!!.title } == "Nocturne" }
         assertEquals("Nocturne", vm.ready().score.info.title)
+    }
+
+    @Test fun `playback - play from the cursor with the options strip, follow it, and mix`() {
+        val vm = open()
+        click("Edit")
+        settle(vm) { it.editing }
+        listOf("C", "D", "E", "F").forEach(::press)
+        settle(vm) { vm.names().size == 4 }
+        // Back to the second note, then play from there with the metronome on.
+        vm.moveCursor(Fraction.of(1, 4))
+        press("Play")
+        poll { vm.playback.value.playing && vm.playback.value.panel }
+        compose.onNodeWithContentDescription("Stop").assertExistsNow()
+        compose.onNodeWithContentDescription("Metronome").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        poll { vm.playback.value.metronome }
+        val audio = sounds.audio!!
+        poll { audio.timed.filterIsInstance<com.stave.notation.playback.SynthEvent.NoteOn>().isNotEmpty() }
+        // Playback started at D (from the cursor), with a program set for the part and clicks.
+        val second = (vm.ready().score.parts[0].staves[0].measures[0].voice(0).events[1] as Chord).notes[0].pitch.midi
+        assertEquals(second, audio.timed.filterIsInstance<com.stave.notation.playback.SynthEvent.NoteOn>().first().key)
+        assertTrue(audio.immediate.any { it is com.stave.notation.playback.SynthEvent.Program })
+        poll { audio.timed.any { it is com.stave.notation.playback.SynthEvent.Click } }
+        // The cursor follows the music.
+        poll { vm.playhead.value != null }
+        assertTrue(vm.playhead.value!! >= Fraction.of(1, 4))
+        compose.onNodeWithText("100%").assertExistsNow()
+        press("Faster")
+        poll { vm.playback.value.tempoPercent == 110 }
+        // Stop, and the mixer saves with the score.
+        press("Stop")
+        poll { !vm.playback.value.playing && vm.playhead.value == null }
+        snap("src/test/goldens/notation/playback-strip.png")
+        press("Mixer")
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Mute Piano").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        settle(vm) { s -> s.score.mixer.values.any { it.mute } }
+        press("Close playback controls")
+        poll { !vm.playback.value.panel }
     }
 
     @Test fun `a quartet - write on any staff, manage instruments, and view one part`() {

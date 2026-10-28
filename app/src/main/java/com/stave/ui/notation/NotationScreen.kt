@@ -42,6 +42,9 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.ViewWeek
 import androidx.compose.material.icons.automirrored.outlined.WrapText
 import androidx.compose.material.icons.outlined.InsertPageBreak
@@ -131,7 +134,15 @@ internal fun NotationContent(ui: NotationUi, viewModel: NotationViewModel?, mess
         val metrics = DeckMetrics.of(maxWidth.value, maxHeight.value)
         Column(Modifier.fillMaxSize()) {
             var setup by remember { mutableStateOf(false) }
-            TopBar(ready, viewModel, onBack) { setup = true }
+            var mixer by remember { mutableStateOf(false) }
+            val playback = viewModel?.playback?.collectAsStateWithLifecycle()?.value ?: PlaybackUi()
+            TopBar(ready, viewModel, playback, onBack) { setup = true }
+            if (ready != null && viewModel != null) {
+                AnimatedVisibility(playback.panel, enter = expandVertically(StaveMotion.size) + fadeIn(), exit = shrinkVertically(StaveMotion.size) + fadeOut()) {
+                    TransportStrip(playback, viewModel, { mixer = true })
+                }
+                if (mixer) MixerSheet(ready.score, viewModel) { mixer = false }
+            }
             if (setup && ready != null && viewModel != null) {
                 val part = ready.partView?.let { id -> ready.score.parts.firstOrNull { it.id == id } }
                 ScoreSetupSheet(
@@ -213,6 +224,8 @@ private fun EditableScore(s: NotationUi.Ready, vm: NotationViewModel?, paper: Co
         )
     } else null
     val scene = remember(s.layout, s.pages) { s.pages?.let { ScoreScene.pages(it) } ?: ScoreScene.continuous(s.layout) }
+    val playhead = vm?.playhead?.collectAsStateWithLifecycle()?.value
+    val playStarts = remember(s.score) { Timeline.starts(s.score) }
     // Page view: white pages on a darker desk. Continuous view: the music straight on the paper colour.
     val dark = StaveTheme.colors.isDark
     val pagePaper = if (dark) Color(0xFFEDEBE3) else Color.White
@@ -221,11 +234,12 @@ private fun EditableScore(s: NotationUi.Ready, vm: NotationViewModel?, paper: Co
         scene, paper = if (s.pageView) pagePaper else paper, ink = StavePalette.Ink,
         highlighted = if (s.editing) s.editor.highlighted else emptySet(), accent = accent, editing = editing,
         desk = if (s.pageView) desk else paper,
+        playhead = playhead?.let { Playhead(it, playStarts) },
     )
 }
 
 @Composable
-private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, onBack: () -> Unit, onSetup: () -> Unit) {
+private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, playback: PlaybackUi, onBack: () -> Unit, onSetup: () -> Unit) {
     val haptics = rememberHaptics()
     val editing = ready?.editing == true
     Row(Modifier.fillMaxWidth().height(BarHeight), verticalAlignment = Alignment.CenterVertically) {
@@ -269,6 +283,7 @@ private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, onBack: () 
                     )
                 }
             }
+            BarIcon(if (playback.playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, if (playback.playing) "Stop" else "Play") { haptics.tap(); vm.togglePlay() }
             if (editing) {
                 // The edit bar is full: page view and setup live in a menu.
                 var menu by remember { mutableStateOf(false) }
@@ -281,6 +296,7 @@ private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, onBack: () 
                             onClick = { menu = false; vm.setPageView(!ready.pageView) },
                         )
                         DropdownMenuItem(text = { Text("Score setup") }, leadingIcon = { Icon(Icons.Outlined.Tune, null) }, onClick = { menu = false; onSetup() })
+                        DropdownMenuItem(text = { Text("Playback options") }, leadingIcon = { Icon(Icons.Outlined.GraphicEq, null) }, onClick = { menu = false; vm.setPlaybackPanel(true) })
                         PartsMenuItems(ready.score, ready.partView) { menu = false; vm.showPart(it) }
                     }
                 }
