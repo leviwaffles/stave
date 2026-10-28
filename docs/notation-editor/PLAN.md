@@ -316,6 +316,17 @@ pause for review. **No control appears before it works end to end.**
 ### Phase 7 — Interchange and library
 - MusicXML (round-trip corpus), MIDI, PDF (score/parts), PNG/SVG, WAV/M4A, full library
   integration, export-to-library.
+- **Built 2026-10-28, not yet checked on the phone.** New pure-JVM `:notation:io` with its own small
+  XML reader/writer (no parser library): MusicXML 4.0 export (.musicxml, .mxl) and import (partwise,
+  timewise, .mxl). A full-feature score round-trips exactly, and all 183 files of the MIT MusicXML test
+  suite (w3c-cg/musicxmlTestSuite, forked from LilyPond's; D6) import, lay out, play, round-trip and go
+  through MIDI. MIDI export plays the score (repeats unrolled, dynamics as velocity); MIDI import snaps
+  to sixteenths or, beat by beat, triplets, holds notes released early, splits chords and voices and
+  pianos, and reads drums, tempo, meter and key. Exports from the editor: PDF, PNG (300 dpi), SVG
+  (glyph outlines, no fonts needed), MusicXML, .mxl, MIDI, WAV and M4A (offline through the playback
+  synth), full score or one part; "Add PDF to library". The library imports MusicXML, .mxl and MIDI
+  (picker, share, open-with) as composed scores, and search finds composed scores' lyrics and text.
+  Not yet: chord-symbol kinds beyond the common ones, MusicXML layout/beam/colour details, SMPTE MIDI.
 
 ### Phase 8 — Advanced input and polish
 - USB/Bluetooth MIDI step-time and real-time recording, hardware keyboard shortcuts,
