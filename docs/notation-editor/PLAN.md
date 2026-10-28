@@ -299,7 +299,7 @@ pause for review. **No control appears before it works end to end.**
 ### Phase 6 — Playback
 - NDK synth (D1/D2), playback cursor + follow, play from selection, loop, tempo %, count-in,
   metronome, repeats unrolled, dynamics/articulation interpretation, mixer, < 30 ms preview.
-- **Built 2026-10-27, not yet heard on a phone.** `:notation:playback` (pure JVM) interprets the score
+- **Done 2026-10-28** (checked and approved on the S20). `:notation:playback` (pure JVM) interprets the score
   (repeats/voltas/D.C./D.S. unrolled, tempo marks, rit./accel., fermatas, dynamics and hairpins,
   articulations, slurs, ties, grace notes, trills, mordents, turns, tremolo, arpeggio) and schedules
   it to sample frames (start point, loop, tempo %, count-in, metronome, mute/solo). `:notation:synth`
@@ -307,8 +307,11 @@ pause for review. **No control appears before it works end to end.**
   (now 23.7 MB, MIT; notices under Settings). The editor has Play/Stop, a strip with tempo, loop,
   metronome, count-in and the mixer (saved with the score), a playback cursor that follows, and note
   preview in each part's own sound. Interpretation and scheduling run in a separate JVM module rather
-  than inside the Android one, so they test on the PC. Still to check on the phone: sound, the
-  < 30 ms preview, load time of the sounds, and memory (decoded samples are about 140 MB).
+  than inside the Android one, so they test on the PC. On the S20: exclusive MMAP output with 1 ms bursts (8 ms output delay
+  on the speaker; the cursor uses the device's timestamps, which include Bluetooth delay). Each
+  instrument is decoded on its own (TinySoundFont patched to skip unused samples and keep 16-bit), so
+  a five-part band takes ~150 MB and ~3 s to load, and switching an instrument mid-play takes ~25 ms.
+  Not yet: a cache of decoded sounds for instant reopening, swing, MIDI/WAV export (Phase 7).
 
 ### Phase 7 — Interchange and library
 - MusicXML (round-trip corpus), MIDI, PDF (score/parts), PNG/SVG, WAV/M4A, full library
