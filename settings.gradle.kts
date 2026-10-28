@@ -23,3 +23,5 @@ include(":notation:engrave")
 include(":notation:playback")
 // The note player: SoundFont synth in C++ (NDK) through Oboe.
 include(":notation:synth")
+// Files in and out: MusicXML (.musicxml, .mxl) and Standard MIDI Files.
+include(":notation:io")

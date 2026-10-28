@@ -686,6 +686,8 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         fun window(pos: Fraction, e: Event): String {
             e.duration.tuplet?.let { t -> return "t" + generateSequence(t) { it.parent }.last().id }
             val i = bounds.indexOfLast { it <= pos }
+            // A note past the end of the meter's bar (an overfull bar) beams with nothing.
+            if (i < 0 || i >= bounds.size - 1) return "x$pos"
             // A note running past its window's end can't share a beam with the next window.
             return if (pos + e.timeLength > bounds[i + 1]) "x$pos" else "w$i"
         }
