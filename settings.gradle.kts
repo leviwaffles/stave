@@ -19,3 +19,5 @@ include(":app")
 // The notation editor's engine: pure Kotlin, no Android, so it's fast to test.
 include(":notation:model")
 include(":notation:engrave")
+// Playback interpretation: repeats unrolled, tempo map, dynamics and articulations as timed notes.
+include(":notation:playback")
