@@ -42,6 +42,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -241,9 +242,33 @@ fun SettingsScreen(viewModel: SettingsViewModel, bottomInset: Dp, onOpenCaptureS
             Spacer(Modifier.height(8.dp))
             Text("Music symbols from Bravura by Steinberg Media Technologies, licensed under the SIL Open Font License 1.1.", style = SubtleText)
             Spacer(Modifier.height(8.dp))
+            Text("Playback uses the FluidR3Mono General MIDI sounds (Frank Wen, Michael Cowgill, S. Christian Collins and others), TinySoundFont by Bernhard Schelling, and stb_vorbis by Sean Barrett, all under the MIT licence.", style = SubtleText)
+            PlaybackCredits()
+            Spacer(Modifier.height(8.dp))
             TextButton(onClick = { viewModel.update { it.copy(welcomeSeen = false) } }, contentPadding = PaddingValues(0.dp)) { Text("Show the welcome again") }
         }
     }
+    }
+}
+
+/** The full licence notices for the playback sounds and libraries, which their licences ask to be shown. */
+@Composable
+private fun PlaybackCredits() {
+    val context = LocalContext.current
+    var open by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    TextButton(onClick = { open = true }, contentPadding = PaddingValues(0.dp)) { Text("Playback credits and licences") }
+    if (open) {
+        val text = remember {
+            listOf("FluidR3Mono_License.md", "LICENSE-TinySoundFont.txt", "LICENSE-stb.txt").joinToString("\n\n————————\n\n") { name ->
+                runCatching { context.assets.open("licenses/$name").bufferedReader().use { it.readText() } }.getOrDefault("")
+            }
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text("Playback credits") },
+            text = { Text(text, style = SubtleText, modifier = Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { open = false }) { Text("Close") } },
+        )
     }
 }
 

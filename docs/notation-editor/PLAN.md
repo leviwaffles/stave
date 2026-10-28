@@ -299,6 +299,16 @@ pause for review. **No control appears before it works end to end.**
 ### Phase 6 — Playback
 - NDK synth (D1/D2), playback cursor + follow, play from selection, loop, tempo %, count-in,
   metronome, repeats unrolled, dynamics/articulation interpretation, mixer, < 30 ms preview.
+- **Built 2026-10-27, not yet heard on a phone.** `:notation:playback` (pure JVM) interprets the score
+  (repeats/voltas/D.C./D.S. unrolled, tempo marks, rit./accel., fermatas, dynamics and hairpins,
+  articulations, slurs, ties, grace notes, trills, mordents, turns, tremolo, arpeggio) and schedules
+  it to sample frames (start point, loop, tempo %, count-in, metronome, mute/solo). `:notation:synth`
+  plays it: TinySoundFont + stb_vorbis in C++ through Oboe 1.11, with MuseScore's FluidR3Mono_GM.sf3
+  (now 23.7 MB, MIT; notices under Settings). The editor has Play/Stop, a strip with tempo, loop,
+  metronome, count-in and the mixer (saved with the score), a playback cursor that follows, and note
+  preview in each part's own sound. Interpretation and scheduling run in a separate JVM module rather
+  than inside the Android one, so they test on the PC. Still to check on the phone: sound, the
+  < 30 ms preview, load time of the sounds, and memory (decoded samples are about 140 MB).
 
 ### Phase 7 — Interchange and library
 - MusicXML (round-trip corpus), MIDI, PDF (score/parts), PNG/SVG, WAV/M4A, full library
