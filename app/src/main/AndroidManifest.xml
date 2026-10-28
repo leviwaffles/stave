@@ -16,6 +16,11 @@
     <!-- Tuner and practice recorder. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
+    <!-- MIDI keyboards (USB, and Bluetooth on Android 12+) write notes in the editor. -->
+    <uses-feature android:name="android.software.midi" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" tools:targetApi="s" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <!-- Themed Launcher publishes its accent color here; lets the app match it. -->
     <queries>

@@ -35,6 +35,7 @@ import com.stave.notation.engrave.PolygonItem
 import com.stave.notation.model.Chord
 import com.stave.notation.model.IdSource
 import com.stave.notation.model.KeySignature
+import com.stave.notation.model.Tempo
 import com.stave.notation.model.Score
 import com.stave.notation.model.ScoreInfo
 import com.stave.notation.model.Scores
@@ -70,6 +71,7 @@ class NotationEditorTest {
     private val store = androidx.lifecycle.ViewModelStore()
     private val sounds = com.stave.FakeSoundBank()
     private val player = com.stave.data.audio.ScorePlayer(sounds)
+    private val midiInput by lazy { com.stave.data.audio.MidiInput(env.context) }
 
     @After fun tearDown() { store.clear(); env.close() }
 
@@ -80,7 +82,7 @@ class NotationEditorTest {
         val vm = androidx.lifecycle.ViewModelProvider.create(store, object : androidx.lifecycle.ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
-                NotationViewModel(id, env.scores, repo, NotePreview(), InMemorySettingsStore(AppSettings(haptics = false, notePreview = false)), player) as T
+                NotationViewModel(id, env.scores, repo, NotePreview(), InMemorySettingsStore(AppSettings(haptics = false, notePreview = false)), player, midiInput) as T
         })[NotationViewModel::class.java]
         compose.setContent { StaveTheme(darkTheme = dark) { CompositionLocalProvider(LocalHapticsEnabled provides false) { NotationScreen(vm, onBack = {}) } } }
         poll { vm.ui.value !is NotationUi.Loading }
@@ -308,6 +310,44 @@ class NotationEditorTest {
         settle(vm) { it.editor.selection?.events?.singleOrNull() == first[1].id }
         type(listOf(androidx.compose.ui.input.key.Key.DirectionUp))
         settle(vm) { vm.names()[1].startsWith("A") }
+    }
+
+    @Test fun `a MIDI keyboard writes notes and chords at the cursor`() {
+        val vm = open()
+        click("Edit")
+        settle(vm) { it.editing }
+        val t = System.nanoTime()
+        fun key(k: Int, down: Boolean, at: Long) = vm.midi.inject(com.stave.data.audio.MidiKey(k, if (down) 90 else 0, down, t + at * 1_000_000))
+        key(60, true, 0); key(60, false, 300)
+        // Two keys 20 ms apart: one chord.
+        key(64, true, 600); key(67, true, 620); key(64, false, 900); key(67, false, 900)
+        key(62, true, 1200); key(62, false, 1400)
+        settle(vm) { vm.names().size == 3 }
+        assertEquals(listOf("C4", "E4+G4", "D4"), vm.names().take(3))
+    }
+
+    @Test fun `recording from a MIDI keyboard while the score plays writes what was played`() {
+        val score = Scores.singleStaff(IdSource.counter(), ScoreInfo("Take"), tempo = Tempo(200), measures = 4)
+        val vm = open(score)
+        click("Edit")
+        settle(vm) { it.editing }
+        vm.startRecording()
+        poll { vm.playback.value.recording }
+        // Play C D E F on the beats of bar 1, as heard (after the count-in).
+        val keys = listOf(60, 62, 64, 65)
+        keys.forEachIndexed { i, k ->
+            poll(timeoutMs = 10_000) { (vm.playhead.value ?: Fraction.of(-1, 1)) >= Fraction.of(i, 4) }
+            if (i > 0) vm.midi.inject(com.stave.data.audio.MidiKey(keys[i - 1], 0, false, System.nanoTime()))
+            vm.midi.inject(com.stave.data.audio.MidiKey(k, 90, true, System.nanoTime()))
+        }
+        poll(timeoutMs = 10_000) { (vm.playhead.value ?: Fraction.ZERO) >= Fraction.of(1, 1) }
+        vm.midi.inject(com.stave.data.audio.MidiKey(65, 0, false, System.nanoTime()))
+        vm.togglePlay()
+        settle(vm) { !it.editor.canUndo.not() && vm.names().size >= 4 }
+        assertTrue(!vm.playback.value.recording)
+        assertEquals(listOf("C4", "D4", "E4", "F4"), vm.names().take(4))
+        val bar = vm.ready().score.parts[0].staves[0].measures[0].voice(0).events
+        assertTrue(bar.take(4).all { it.duration.type == com.stave.notation.model.DurationType.QUARTER })
     }
 
     @Test fun `playback - play from the cursor with the options strip, follow it, and mix`() {

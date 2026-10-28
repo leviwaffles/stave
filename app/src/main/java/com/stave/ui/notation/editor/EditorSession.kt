@@ -314,6 +314,20 @@ class EditorSession(
         return if (mode == InputMode.SELECT) selectPitch(p) else enterPitch(p)
     }
 
+    /**
+     * A key on a MIDI keyboard: exactly the note played, as the player reads it (written pitch for
+     * transposing parts), spelled for the key. With [addToChord] it joins the chord just written.
+     */
+    fun midiNote(key: Int, addToChord: Boolean): Effect {
+        val part = focusPart()
+        val p = if (part.percussion) DrumMap.pitch(DrumMap.sound(key) ?: com.stave.notation.model.DrumSound(key, "", "", 4))
+        else score.sounding(part, Spelling.spell(key, score.writtenKey(part, focusMeasure())))
+        if (mode == InputMode.SELECT) return selectPitch(p)
+        val was = chord
+        if (addToChord) chord = true
+        return try { enterPitch(p) } finally { chord = was }
+    }
+
     private fun enterPitch(p: Pitch): Effect {
         grace?.let { type ->
             val target = lastEvent ?: return Effect(message = "Enter a note first, then add its grace note")
@@ -917,6 +931,14 @@ class EditorSession(
         if (!run(Paste(cursor.staff, voice, at, frag, ids.next(), scale))) return failed()
         val factor = when { scale > 0 -> Fraction.of(1 shl scale, 1); scale < 0 -> Fraction.of(1, 1 shl -scale); else -> Fraction.ONE }
         selectSpan(voice, at, at + frag.length * factor)
+        return Effect.NONE
+    }
+
+    /** A recording (already cleaned up into notes) written over [staff]'s [voice] from [at]: one undo step. */
+    fun writeRecording(staff: ElementId, voice: Int, at: Fraction, fragment: com.stave.notation.model.Fragment): Effect {
+        if (fragment.events.isEmpty()) return Effect(message = "Nothing was played")
+        if (!run(Paste(staff, voice, at, fragment, ids.next()))) return failed()
+        cursor = cursor.copy(staff = staff, voice = voice, at = (at + fragment.length).coerceAtMost(Timeline.total(score)))
         return Effect.NONE
     }
 

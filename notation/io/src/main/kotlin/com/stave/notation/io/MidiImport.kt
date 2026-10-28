@@ -39,10 +39,16 @@ import kotlin.math.abs
 object MidiImport {
     fun read(bytes: ByteArray, ids: IdSource, title: String? = null): Score = Builder(Midi.read(bytes), ids, title).build()
 
+    /**
+     * Notes already in a [MidiFile] (a live recording, say) into a score. With [split] false a
+     * keyboard's notes stay on one staff.
+     */
+    fun fromFile(file: MidiFile, ids: IdSource, title: String? = null, split: Boolean = true): Score = Builder(file, ids, title, split).build()
+
     private class Q(val start: Fraction, val end: Fraction, val key: Int, val velocity: Int)
     private class Group(val track: Int, val channel: Int, val notes: List<MidiNote>)
 
-    private class Builder(val file: MidiFile, val ids: IdSource, val title: String?) {
+    private class Builder(val file: MidiFile, val ids: IdSource, val title: String?, val split: Boolean = true) {
         val ppq = file.ppq
         fun whole(tick: Long): Fraction = Fraction.of(tick, 4L * ppq)
 
@@ -157,7 +163,7 @@ object MidiImport {
             val drums = g.channel == 9
             val program = file.programs[g.track to g.channel] ?: file.programs.entries.firstOrNull { it.key.second == g.channel }?.value ?: 0
             val def = if (drums) Instruments.byId("drum-kit") else Instruments.all.firstOrNull { it.program == program && !it.percussion }
-            val keyboard = !drums && (program in 0..7 || program in 16..23 || def?.clefs?.size == 2)
+            val keyboard = split && !drums && (program in 0..7 || program in 16..23 || def?.clefs?.size == 2)
             triplets = tripletBeats(g.notes)
             val notes = g.notes.map { n ->
                 val s = snap(n.start)

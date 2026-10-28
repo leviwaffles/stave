@@ -96,6 +96,8 @@ data class PlaybackUi(
     val metronome: Boolean = false,
     val countIn: Boolean = false,
     val sounds: ScorePlayer.Sounds = ScorePlayer.Sounds.NOT_LOADED,
+    /** Recording from a MIDI keyboard while the score plays. */
+    val recording: Boolean = false,
 )
 
 /**
@@ -111,6 +113,7 @@ class NotationViewModel @AssistedInject constructor(
     private val preview: NotePreview,
     private val settings: SettingsStore,
     private val player: ScorePlayer,
+    val midi: com.stave.data.audio.MidiInput,
 ) : ViewModel(), EditListener, DeckActions {
     @AssistedFactory
     interface Factory { fun create(scoreId: Long): NotationViewModel }
@@ -161,6 +164,12 @@ class NotationViewModel @AssistedInject constructor(
 
     init {
         player.attach()
+        midi.attach()
+        viewModelScope.launch { midi.keys.collect { onMidiKey(it) } }
+        viewModelScope.launch {
+            var before = midi.connected.value
+            midi.connected.collect { now -> (now - before.toSet()).firstOrNull()?.let { _messages.tryEmit("$it connected: play to write notes") }; before = now }
+        }
         viewModelScope.launch { player.sounds.collect { s -> _playback.value = _playback.value.copy(sounds = s) } }
         viewModelScope.launch {
             player.heard.collect { tick ->
@@ -339,6 +348,113 @@ class NotationViewModel @AssistedInject constructor(
     /** The screen is going to the background: make sure everything is on disk. */
     fun flush() = snapshotNow()
 
+    // ================================================================ MIDI keyboard
+
+    private val held = HashSet<Int>()
+    private var lastDown = 0L
+
+    /** Step-time entry: each key played writes a note at the cursor; keys played together make a chord. */
+    private fun onMidiKey(k: com.stave.data.audio.MidiKey) {
+        recording?.let { rec -> recordKey(rec, k); return }
+        if (!k.down) { held -= k.key; return }
+        val chord = held.isNotEmpty() || k.nanos - lastDown < CHORD_NANOS
+        held += k.key
+        lastDown = k.nanos
+        if (!editing) return
+        val s = session ?: return
+        if (s.state.mode != InputMode.NOTE) return
+        actSilently { it.midiNote(k.key, chord) }
+    }
+
+    // ---------------------------------------------------------------- real-time recording
+
+    private class Recording(
+        val staff: ElementId,
+        val voice: Int,
+        val bar: Int,
+        val at: Fraction,
+        val countIn: Boolean,
+        val metronome: Boolean,
+        val notes: MutableList<Triple<Fraction, Fraction, Pair<Int, Int>>> = ArrayList(),
+        val open: HashMap<Int, Pair<Fraction, Int>> = HashMap(),
+    )
+    private var recording: Recording? = null
+
+    /**
+     * Plays the score from the start of the cursor's bar, after a bar of count-in with the
+     * metronome, and records what is played on a MIDI keyboard into the cursor's staff.
+     */
+    fun startRecording() {
+        val s = session ?: return
+        if (recording != null) return
+        val score = s.score
+        val staff = s.state.cursor.staff
+        val bar = Timeline.measureAt(score, s.state.cursor.at).coerceIn(0, score.measureCount - 1)
+        val at = Timeline.starts(score)[bar]
+        if (!editing) setEditing(true)
+        val before = _playback.value
+        recording = Recording(staff, s.state.cursor.voice, bar, at, before.countIn, before.metronome)
+        _playback.value = before.copy(recording = true, countIn = true, metronome = true)
+        play(at)
+    }
+
+    private fun recordKey(rec: Recording, k: com.stave.data.audio.MidiKey) {
+        // During the count-in there is no playhead yet: nothing to place.
+        val at = (_playhead.value ?: return) - rec.at
+        if (at.isNegative) return
+        if (k.down) rec.open[k.key] = at to k.velocity
+        else rec.open.remove(k.key)?.let { (start, vel) -> if (at > start) rec.notes += Triple(start, at, k.key to vel) }
+    }
+
+    /** Stops recording and writes what was played, cleaned up to the beat, over the bars played through. */
+    fun stopRecording() {
+        val rec = recording ?: return
+        val end = (_playhead.value ?: rec.at) - rec.at
+        recording = null
+        rec.open.forEach { (key, v) -> if (end > v.first) rec.notes += Triple(v.first, end, key to v.second) }
+        stopPlayback()
+        _playback.value = _playback.value.copy(recording = false, countIn = rec.countIn, metronome = rec.metronome)
+        val s = session ?: return
+        val score = s.score
+        val part = score.partOf(rec.staff) ?: return
+        if (rec.notes.isEmpty()) { _messages.tryEmit("Nothing was played"); return }
+        val ppq = 480
+        fun ticks(f: Fraction) = f.num * 4 * ppq / f.den
+        // The score's meters from the first recorded bar, so the recording's bars are the score's.
+        val starts = Timeline.starts(score)
+        val meters = ArrayList<Pair<Long, Pair<Int, Int>>>()
+        var lastTime: TimeSignature? = null
+        for (m in rec.bar until score.measureCount) {
+            val t = score.timeAt(m)
+            if (t != lastTime) { meters += ticks(starts[m] - rec.at) to (t.numerator to t.denominator); lastTime = t }
+        }
+        val channel = if (part.percussion) 9 else 0
+        // Keys are played as the player reads them; the score holds sounding pitch.
+        val shift = if (part.percussion || score.concertPitch) 0 else part.transposition.semitones
+        val notes = rec.notes.map { (a, b, kv) -> com.stave.notation.io.MidiNote(0, channel, (kv.first - shift).coerceIn(0, 127), kv.second, ticks(a), ticks(b)) }
+        val file = com.stave.notation.io.MidiFile(ppq, notes, emptyList(), meters, listOf(0L to score.keyAt(rec.bar)), mapOf((0 to channel) to part.program), emptyMap(), null)
+        val split = part.staves.size >= 2 && !part.percussion
+        val recorded = runCatching { com.stave.notation.io.MidiImport.fromFile(file, com.stave.data.notation.NotationRepository.ids, split = split) }.getOrNull()
+            ?: run { _messages.tryEmit("The recording couldn't be written"); return }
+        val room = score.measureCount - rec.bar
+        val targets = if (split) part.staves.map { it.id } else listOf(rec.staff)
+        recorded.parts.first().staves.take(targets.size).forEachIndexed { i, st ->
+            val bars = st.measures.take(room)
+            val events = bars.flatMap { it.voice(0).events }
+            val noteIds = events.filterIsInstance<com.stave.notation.model.Chord>().flatMap { c -> c.notes.map { it.id } }.toSet()
+            val ties = recorded.spanners.filter { sp -> sp is com.stave.notation.model.Tie && sp.from in noteIds && sp.to in noteIds }
+            act { it.writeRecording(targets[i], if (split) 0 else rec.voice, rec.at, com.stave.notation.model.Fragment(events, ties)) }
+        }
+    }
+
+    /** Like [act], but the keyboard makes its own sound: no preview. */
+    private inline fun actSilently(block: (EditorSession) -> Effect) {
+        val s = session ?: return
+        val effect = block(s)
+        effect.message?.let { _messages.tryEmit(it) }
+        publish(SystemClock.uptimeMillis())
+    }
+
     // ================================================================ hardware keyboard
 
     /**
@@ -408,7 +524,11 @@ class NotationViewModel @AssistedInject constructor(
 
     // ================================================================ playback
 
-    fun togglePlay() = if (_playback.value.playing) stopPlayback() else play()
+    fun togglePlay() = when {
+        recording != null -> stopRecording()
+        _playback.value.playing -> stopPlayback()
+        else -> play()
+    }
 
     /**
      * Plays from the selection, else the note-input cursor, else the start. With Loop on it
@@ -445,7 +565,13 @@ class NotationViewModel @AssistedInject constructor(
                 mixer = score.parts.map { score.mixOf(it).toStrip() },
             )
             if (run != playRun) return@launch
-            player.play(perf, play) { if (run == playRun) _playback.value = _playback.value.copy(playing = false) }
+            player.play(perf, play) {
+                if (run == playRun) {
+                    _playback.value = _playback.value.copy(playing = false)
+                    // The music ran out while recording: keep what was played.
+                    if (recording != null) viewModelScope.launch { stopRecording() }
+                }
+            }
         }
     }
 
@@ -595,6 +721,7 @@ class NotationViewModel @AssistedInject constructor(
     override fun onCleared() {
         player.stop()
         player.detach()
+        midi.detach()
         if (previewOpen) { preview.close(); previewOpen = false }
         val e = entry; val st = store; val score = session?.score
         if (e != null && st != null && score != null) {
@@ -608,5 +735,7 @@ class NotationViewModel @AssistedInject constructor(
         const val TAG = "StaveEditor"
         const val SNAPSHOT_EVERY = 25
         const val IDLE_SNAPSHOT_MS = 4_000L
+        /** Keys pressed within 50 ms of each other are one chord. */
+        const val CHORD_NANOS = 50_000_000L
     }
 }

@@ -312,7 +312,7 @@ class NotationAppTest {
 
     @Test fun `the viewer shows the score, is accessible, and says when a score is gone`() {
         val id = runBlocking { repo.create(Samples.odeToJoy(IdSource.counter())) }
-        val vm = NotationViewModel(id, env.scores, repo, com.stave.data.audio.NotePreview(), com.stave.InMemorySettingsStore(com.stave.data.settings.AppSettings(haptics = false, notePreview = false)), com.stave.data.audio.ScorePlayer(com.stave.FakeSoundBank()))
+        val vm = NotationViewModel(id, env.scores, repo, com.stave.data.audio.NotePreview(), com.stave.InMemorySettingsStore(com.stave.data.settings.AppSettings(haptics = false, notePreview = false)), com.stave.data.audio.ScorePlayer(com.stave.FakeSoundBank()), com.stave.data.audio.MidiInput(env.context))
         compose.setContent { StaveTheme(darkTheme = false) { CompositionLocalProvider(LocalHapticsEnabled provides false) { NotationScreen(vm, onBack = {}) } } }
         waitFor { vm.ui.value as? NotationUi.Ready }
         compose.waitForIdle()
@@ -323,7 +323,7 @@ class NotationAppTest {
         compose.onRoot().captureRoboImage("src/test/goldens/notation/viewer-read.png")
         runBlocking { assertNotNull(env.scores.getScore(id)!!.lastOpened) }
 
-        val missing = NotationViewModel(9_999, env.scores, repo, com.stave.data.audio.NotePreview(), com.stave.InMemorySettingsStore(), com.stave.data.audio.ScorePlayer(com.stave.FakeSoundBank()))
+        val missing = NotationViewModel(9_999, env.scores, repo, com.stave.data.audio.NotePreview(), com.stave.InMemorySettingsStore(), com.stave.data.audio.ScorePlayer(com.stave.FakeSoundBank()), com.stave.data.audio.MidiInput(env.context))
         runBlocking { waitFor { (missing.ui.value as? NotationUi.Failed)?.message } }
     }
 

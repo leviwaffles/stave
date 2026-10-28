@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.Piano
 import androidx.compose.material.icons.outlined.ViewWeek
 import androidx.compose.material.icons.automirrored.outlined.WrapText
 import androidx.compose.material.icons.outlined.InsertPageBreak
@@ -156,7 +157,9 @@ internal fun NotationContent(ui: NotationUi, viewModel: NotationViewModel?, mess
             var mixer by remember { mutableStateOf(false) }
             val playback = viewModel?.playback?.collectAsStateWithLifecycle()?.value ?: PlaybackUi()
             var exporting by remember { mutableStateOf(false) }
-            TopBar(ready, viewModel, playback, onBack, onExport = if (exports != null) ({ exporting = true }) else null) { setup = true }
+            var midiSheet by remember { mutableStateOf(false) }
+            TopBar(ready, viewModel, playback, onBack, onExport = if (exports != null) ({ exporting = true }) else null, onMidi = { midiSheet = true }) { setup = true }
+            if (midiSheet && viewModel != null) MidiSheet(viewModel) { midiSheet = false }
             if (exporting && ready != null && exports != null) ExportSheet(ready.score, ready.title, ready.partView, exports) { exporting = false }
             if (ready != null && viewModel != null) {
                 AnimatedVisibility(playback.panel, enter = expandVertically(StaveMotion.size) + fadeIn(), exit = shrinkVertically(StaveMotion.size) + fadeOut()) {
@@ -260,7 +263,7 @@ private fun EditableScore(s: NotationUi.Ready, vm: NotationViewModel?, paper: Co
 }
 
 @Composable
-private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, playback: PlaybackUi, onBack: () -> Unit, onExport: (() -> Unit)? = null, onSetup: () -> Unit) {
+private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, playback: PlaybackUi, onBack: () -> Unit, onExport: (() -> Unit)? = null, onMidi: () -> Unit = {}, onSetup: () -> Unit) {
     val haptics = rememberHaptics()
     val editing = ready?.editing == true
     Row(Modifier.fillMaxWidth().height(BarHeight), verticalAlignment = Alignment.CenterVertically) {
@@ -304,7 +307,7 @@ private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, playback: P
                     )
                 }
             }
-            BarIcon(if (playback.playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, if (playback.playing) "Stop" else "Play") { haptics.tap(); vm.togglePlay() }
+            BarIcon(if (playback.playing || playback.recording) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, if (playback.recording) "Stop recording" else if (playback.playing) "Stop" else "Play") { haptics.tap(); vm.togglePlay() }
             if (editing) {
                 // The edit bar is full: page view and setup live in a menu.
                 var menu by remember { mutableStateOf(false) }
@@ -318,6 +321,7 @@ private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, playback: P
                         )
                         DropdownMenuItem(text = { Text("Score setup") }, leadingIcon = { Icon(Icons.Outlined.Tune, null) }, onClick = { menu = false; onSetup() })
                         DropdownMenuItem(text = { Text("Playback options") }, leadingIcon = { Icon(Icons.Outlined.GraphicEq, null) }, onClick = { menu = false; vm.setPlaybackPanel(true) })
+                        DropdownMenuItem(text = { Text("MIDI keyboard…") }, leadingIcon = { Icon(Icons.Outlined.Piano, null) }, onClick = { menu = false; onMidi() })
                         if (onExport != null) DropdownMenuItem(text = { Text("Export…") }, leadingIcon = { Icon(Icons.Outlined.IosShare, null) }, onClick = { menu = false; onExport() })
                         PartsMenuItems(ready.score, ready.partView) { menu = false; vm.showPart(it) }
                     }

@@ -67,6 +67,7 @@ fun TransportStrip(p: PlaybackUi, vm: NotationViewModel, onMixer: () -> Unit, mo
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+            if (p.recording) Text("● Recording", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelLarge) else
             when (p.sounds) {
                 ScorePlayer.Sounds.LOADING -> Text("Loading sounds…", style = SubtleText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 ScorePlayer.Sounds.FAILED -> Text("Sounds unavailable", style = SubtleText, maxLines = 1, overflow = TextOverflow.Ellipsis)
