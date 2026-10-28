@@ -24,6 +24,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -183,7 +184,8 @@ fun ScoreView(
     val currentScene by rememberUpdatedState(scene)
     val lastTap = remember { longArrayOf(0L) }
 
-    BoxWithConstraints(modifier.fillMaxSize()) {
+    // Clipped: scrolled pages must not draw over the bars above and below.
+    BoxWithConstraints(modifier.fillMaxSize().clipToBounds()) {
         val viewW = constraints.maxWidth.toFloat()
         val viewH = constraints.maxHeight.toFloat()
         // Page view starts with the page filling the width; continuous view at a reading size.

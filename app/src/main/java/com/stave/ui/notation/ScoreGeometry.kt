@@ -16,16 +16,18 @@ object ScoreGeometry {
     fun cursorX(layout: SystemLayout, starts: List<Fraction>, at: Fraction): Double {
         val spans = layout.measures
         if (spans.isEmpty()) return 0.0
-        val m = starts.indexOfLast { it <= at }.coerceIn(0, spans.size)
-        if (m >= spans.size) return spans.last().contentRight
+        // Spans are this line's bars, numbered from the start of the score.
+        val m = starts.indexOfLast { it <= at }.coerceAtLeast(0)
+        val span = spans.firstOrNull { it.index == m } ?: return if (m < spans.first().index) spans.first().contentLeft else spans.last().contentRight
+        if (m + 1 >= starts.size) return span.contentRight
         val pos = at - starts[m]
         val cols = layout.columns.filter { it.measure == m }.sortedBy { it.position }
         cols.firstOrNull { it.position == pos }?.let { return it.x }
         val before = cols.lastOrNull { it.position < pos }
         val after = cols.firstOrNull { it.position > pos }
-        val x0 = before?.x ?: spans[m].contentLeft + 1.2
+        val x0 = before?.x ?: span.contentLeft + 1.2
         val p0 = before?.position ?: Fraction.ZERO
-        val x1 = after?.x ?: (spans[m].contentRight - 0.5)
+        val x1 = after?.x ?: (span.contentRight - 0.5)
         val p1 = after?.position ?: (starts[m + 1] - starts[m])
         val t = if (p1 == p0) 0.0 else (pos - p0).toDouble() / (p1 - p0).toDouble()
         return x0 + (x1 - x0) * t
@@ -35,8 +37,8 @@ object ScoreGeometry {
     fun positionAt(layout: SystemLayout, starts: List<Fraction>, x: Double): Fraction {
         val spans = layout.measures
         if (spans.isEmpty()) return Fraction.ZERO
-        if (x > spans.last().right) return starts.last()
-        val m = spans.indexOfFirst { x < it.right }.let { if (it < 0) spans.size - 1 else it }
+        if (x > spans.last().right) return starts[minOf(spans.last().index + 1, starts.size - 1)]
+        val m = (spans.firstOrNull { x < it.right } ?: spans.last()).index
         val cols = layout.columns.filter { it.measure == m }
         val nearest = cols.minByOrNull { abs(it.x + 0.6 - x) } ?: return starts[m]
         return starts[m] + nearest.position
