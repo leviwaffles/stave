@@ -21,3 +21,5 @@ include(":notation:model")
 include(":notation:engrave")
 // Playback interpretation: repeats unrolled, tempo map, dynamics and articulations as timed notes.
 include(":notation:playback")
+// The note player: SoundFont synth in C++ (NDK) through Oboe.
+include(":notation:synth")
