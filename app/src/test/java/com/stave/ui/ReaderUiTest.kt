@@ -58,7 +58,7 @@ class ReaderUiTest {
     private val env = TestEnv()
     private val renderer = PageRenderer()
     private val pages = PageEditService(env.db, env.files, renderer, ThumbnailMaker(renderer), env.scores)
-    private val importer = ScoreImporter(env.context, env.files, renderer, ThumbnailMaker(renderer), env.scores, pages, com.stave.data.archive.StaveArchive(env.db, env.files, ThumbnailMaker(renderer)))
+    private val importer = ScoreImporter(env.context, env.files, renderer, ThumbnailMaker(renderer), env.scores, pages, com.stave.data.archive.StaveArchive(env.db, env.files, ThumbnailMaker(renderer)), com.stave.data.notation.NotationRepository(env.context, env.files, env.scores))
     private val annotationRepo = com.stave.data.repository.AnnotationRepositoryImpl(env.db)
 
     @After fun tearDown() = env.close()

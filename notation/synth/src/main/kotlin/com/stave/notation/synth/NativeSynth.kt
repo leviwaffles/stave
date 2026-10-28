@@ -27,6 +27,9 @@ class NativeSynth private constructor(private var handle: Long) : AudioOut {
     override fun prepare(programs: Set<Int>, drums: Boolean): Boolean =
         handle != 0L && nativeLoad(handle, programs.sorted().toIntArray(), drums)
 
+    /** Offline only: the next [frames] stereo frames, interleaved, into [out]. */
+    fun render(out: FloatArray, frames: Int) { if (handle != 0L) nativeRender(handle, out, frames) }
+
     override fun frames(): Long = if (handle != 0L) nativeFrames(handle) else 0L
     override fun latency(): Long = if (handle != 0L) nativeLatency(handle) else 0L
 
@@ -84,6 +87,17 @@ class NativeSynth private constructor(private var handle: Long) : AudioOut {
 
         init { System.loadLibrary("stavesynth") }
 
+        /**
+         * A synth for rendering to a file, with no audio stream: [render] makes the sound as fast
+         * as it can. Separate from the playing one, so exporting doesn't disturb playback.
+         */
+        fun offline(assets: AssetManager, sampleRate: Int, sounds: String = SOUNDS): NativeSynth? {
+            val h = nativeCreate(assets, sounds)
+            if (h == 0L) return null
+            nativeSetRate(h, sampleRate)
+            return NativeSynth(h)
+        }
+
         /** Maps the bundled sounds and opens the audio stream; null if either fails. Nothing sounds until [prepare]. */
         fun load(assets: AssetManager, sounds: String = SOUNDS): NativeSynth? {
             val h = nativeCreate(assets, sounds)
@@ -93,6 +107,8 @@ class NativeSynth private constructor(private var handle: Long) : AudioOut {
 
         @JvmStatic private external fun nativeCreate(assets: AssetManager, path: String): Long
         @JvmStatic private external fun nativeLoad(handle: Long, programs: IntArray, drums: Boolean): Boolean
+        @JvmStatic private external fun nativeSetRate(handle: Long, rate: Int)
+        @JvmStatic private external fun nativeRender(handle: Long, out: FloatArray, frames: Int)
         @JvmStatic private external fun nativeOpen(handle: Long): Boolean
         @JvmStatic private external fun nativeClose(handle: Long)
         @JvmStatic private external fun nativeDestroy(handle: Long)

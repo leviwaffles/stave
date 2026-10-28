@@ -104,7 +104,7 @@ fun rememberImportLauncher(onRequest: (ImportRequest) -> Unit, onError: (String)
                 when (kind) {
                     ImportKind.PHOTOS -> photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     // .stave files (setlists, backups) usually arrive as zip or octet-stream.
-                    ImportKind.FILES -> documents.launch(arrayOf("application/pdf", "image/*", "application/zip", "application/octet-stream"))
+                    ImportKind.FILES -> documents.launch(arrayOf("application/pdf", "image/*", "application/zip", "application/octet-stream", "application/vnd.recordare.musicxml+xml", "application/vnd.recordare.musicxml", "application/xml", "text/xml", "audio/midi", "audio/x-midi", "audio/mid"))
                     ImportKind.LINK -> askingLink = true
                     ImportKind.CAMERA -> startScanner(context, onError) { sender -> scanner.launch(IntentSenderRequest.Builder(sender).build()) }
                     ImportKind.SCREEN, ImportKind.WRITE -> Unit // handled by the library screen

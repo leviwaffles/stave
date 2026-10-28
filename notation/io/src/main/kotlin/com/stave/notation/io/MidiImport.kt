@@ -142,7 +142,8 @@ object MidiImport {
                 )
             }
             return Score(
-                info = ScoreInfo(title = title ?: file.title ?: "Imported MIDI"),
+                // The title written in the file, else the file name.
+                info = ScoreInfo(title = file.title ?: title ?: "Imported MIDI"),
                 measures = infos,
                 parts = parts,
                 spanners = spanners,

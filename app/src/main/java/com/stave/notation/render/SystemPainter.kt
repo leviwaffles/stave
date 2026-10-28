@@ -81,12 +81,14 @@ class SystemPainter(context: Context) {
      * One page: white paper, its systems and its text (title, page number), with the page's
      * top-left corner at ([originX], [originY]) pixels.
      */
-    fun paintPage(canvas: Canvas, page: Page, originX: Float, originY: Float, space: Float, ink: Int, paper: Int, highlighted: Set<ElementId> = emptySet(), highlight: Int = ink) {
+    fun paintPage(canvas: Canvas, page: Page, originX: Float, originY: Float, space: Float, ink: Int, paper: Int, highlighted: Set<ElementId> = emptySet(), highlight: Int = ink, printed: Boolean = false) {
         fill.color = paper
         canvas.drawRect(originX, originY, originX + (page.width * space).toFloat(), originY + (page.height * space).toFloat(), fill)
         paintItems(canvas, page.items, originX, originY, space, ink)
         page.systems.forEach { s ->
-            paint(canvas, s.layout, originX + (s.x * space).toFloat(), originY + (s.y * space).toFloat(), space, ink, highlighted, highlight, paper = paper)
+            // Printed: no range colours, but the paper patches behind tab numbers stay.
+            val tints = if (printed) s.layout.tints.filterValues { it == Tint.PAPER } else s.layout.tints
+            paintItems(canvas, s.layout.items, originX + (s.x * space).toFloat(), originY + (s.y * space).toFloat(), space, ink, highlighted, highlight, tints = tints, paper = paper)
         }
     }
 

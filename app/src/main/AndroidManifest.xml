@@ -43,13 +43,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Share target: PDFs and images sent from any app become scores. -->
+            <!-- Share target: PDFs and images become scores; MusicXML and MIDI become composed scores. -->
             <intent-filter android:label="@string/share_label">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="image/*" />
                 <data android:mimeType="application/zip" />
+                <data android:mimeType="application/vnd.recordare.musicxml+xml" />
+                <data android:mimeType="application/vnd.recordare.musicxml" />
+                <data android:mimeType="audio/midi" />
+                <data android:mimeType="audio/x-midi" />
             </intent-filter>
             <intent-filter android:label="@string/share_label">
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
@@ -57,12 +61,16 @@
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="image/*" />
             </intent-filter>
-            <!-- Open a PDF with Stave from a file manager. -->
+            <!-- Open a PDF, MusicXML or MIDI file with Stave from a file manager. -->
             <intent-filter android:label="@string/share_label">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
                 <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/vnd.recordare.musicxml+xml" />
+                <data android:mimeType="application/vnd.recordare.musicxml" />
+                <data android:mimeType="audio/midi" />
+                <data android:mimeType="audio/x-midi" />
             </intent-filter>
             <!-- Launcher shortcuts: capture, tuner, metronome (recent scores are added at runtime). -->
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />

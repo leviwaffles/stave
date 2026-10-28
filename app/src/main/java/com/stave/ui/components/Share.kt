@@ -30,5 +30,10 @@ private fun mimeOf(f: File) = when (f.extension.lowercase()) {
     "m4a" -> "audio/mp4"
     "jpg", "jpeg" -> "image/jpeg"
     "png" -> "image/png"
+    "svg" -> "image/svg+xml"
+    "musicxml" -> "application/vnd.recordare.musicxml+xml"
+    "mxl" -> "application/vnd.recordare.musicxml"
+    "mid", "midi" -> "audio/midi"
+    "wav" -> "audio/wav"
     else -> "application/octet-stream"
 }

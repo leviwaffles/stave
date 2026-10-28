@@ -35,7 +35,7 @@ class ImportAndPagesTest {
     private val renderer = PageRenderer()
     private val thumbs = ThumbnailMaker(renderer)
     private val pages = PageEditService(env.db, env.files, renderer, thumbs, env.scores)
-    private val importer = ScoreImporter(env.context, env.files, renderer, thumbs, env.scores, pages, com.stave.data.archive.StaveArchive(env.db, env.files, thumbs))
+    private val importer = ScoreImporter(env.context, env.files, renderer, thumbs, env.scores, pages, com.stave.data.archive.StaveArchive(env.db, env.files, thumbs), com.stave.data.notation.NotationRepository(env.context, env.files, env.scores))
 
     @After fun tearDown() = env.close()
 
@@ -119,7 +119,7 @@ class ImportAndPagesTest {
         val txt = File(env.context.cacheDir, "notes.txt").apply { writeText("hello, not a score") }
         val report = importer.import(request(Uri.fromFile(txt)))
         assertTrue(report.importedIds.isEmpty())
-        assertEquals("Only PDFs, images and Stave files can be imported", report.failures.single().error)
+        assertEquals("Only PDFs, images, MusicXML, MIDI and Stave files can be imported", report.failures.single().error)
         assertTrue(env.files.scoresRoot.listFiles().orEmpty().isEmpty())
     }
 

@@ -119,7 +119,8 @@ object LibraryQuery {
             fields.indices.drop(2).firstOrNull { i -> tokens.any { folded[i].contains(it) } }?.let { i ->
                 snippetFor(fields[i].first, fields[i].second, folded[i], tokens)
             } ?: pages.indices.firstOrNull { i -> tokens.any { foldedPages[i].contains(it) } }?.let { i ->
-                snippetFor("Page ${pages[i].first + 1}", pages[i].second, foldedPages[i], tokens)
+                // A composed score has no pages, only its lyrics and text.
+                snippetFor(if (s.sourceType == com.stave.domain.model.SourceType.COMPOSED) "Words" else "Page ${pages[i].first + 1}", pages[i].second, foldedPages[i], tokens)
             }
         }
         return LibraryMatch(s, titleRanges, composerRanges, snippet)

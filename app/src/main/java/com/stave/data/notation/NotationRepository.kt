@@ -37,6 +37,8 @@ class NotationRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val files: FileStore,
     private val scores: ScoreRepository,
+    /** Words of composed scores for library search (Hilt provides the shared one). */
+    private val composedText: ComposedText = ComposedText(context),
 ) {
     private val painter by lazy { SystemPainter(context) }
 
@@ -51,6 +53,7 @@ class NotationRepository @Inject constructor(
         background.launch {
             runCatching { store.snapshot(score, seq) }
             if (edited) runCatching { refreshThumbnail(entry, score) }
+            if (edited) runCatching { composedText.put(entry.id, score) }
             after()
         }
     }
@@ -60,7 +63,7 @@ class NotationRepository @Inject constructor(
         val dir = files.newScoreDir()
         DocumentStore(dir).create(score)
         val thumb = runCatching { thumbnail(dir, score) }.getOrNull()
-        scores.addScore(
+        val id = scores.addScore(
             LibraryScore(
                 title = score.info.title.ifBlank { "Untitled score" },
                 composer = score.info.composer,
@@ -75,6 +78,8 @@ class NotationRepository @Inject constructor(
             ),
             emptyList(),
         )
+        composedText.put(id, score)
+        id
     }
 
     /** The folder holding a composed score's document. */
@@ -100,6 +105,8 @@ class NotationRepository @Inject constructor(
         if (File(entry.filePaths.first()).name != DocumentStore.SNAPSHOT) {
             scores.updateScore(entry.copy(filePaths = listOf(File(store.dir, DocumentStore.SNAPSHOT).path)))
         }
+        // Scores made before search knew their words get them now.
+        composedText.put(entry.id, opened.history.score)
         opened
     }
 

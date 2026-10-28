@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.ViewWeek
 import androidx.compose.material.icons.automirrored.outlined.WrapText
 import androidx.compose.material.icons.outlined.InsertPageBreak
@@ -113,17 +114,17 @@ private val BarHeight = 40.dp
  * reads black on white), just a little softer.
  */
 @Composable
-fun NotationScreen(viewModel: NotationViewModel, onBack: () -> Unit) {
+fun NotationScreen(viewModel: NotationViewModel, onBack: () -> Unit, exports: ExportViewModel? = null) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { viewModel.flush() }
     var message by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(viewModel) { viewModel.messages.collect { message = it } }
     LaunchedEffect(message) { if (message != null) { delay(2800); message = null } }
-    NotationContent(ui, viewModel, message, onBack)
+    NotationContent(ui, viewModel, message, onBack, exports)
 }
 
 @Composable
-internal fun NotationContent(ui: NotationUi, viewModel: NotationViewModel?, message: String?, onBack: () -> Unit) {
+internal fun NotationContent(ui: NotationUi, viewModel: NotationViewModel?, message: String?, onBack: () -> Unit, exports: ExportViewModel? = null) {
     val dark = StaveTheme.colors.isDark
     val paper = if (dark) Color(0xFFEDEBE3) else StavePalette.Cream
     val ready = ui as? NotationUi.Ready
@@ -136,7 +137,9 @@ internal fun NotationContent(ui: NotationUi, viewModel: NotationViewModel?, mess
             var setup by remember { mutableStateOf(false) }
             var mixer by remember { mutableStateOf(false) }
             val playback = viewModel?.playback?.collectAsStateWithLifecycle()?.value ?: PlaybackUi()
-            TopBar(ready, viewModel, playback, onBack) { setup = true }
+            var exporting by remember { mutableStateOf(false) }
+            TopBar(ready, viewModel, playback, onBack, onExport = if (exports != null) ({ exporting = true }) else null) { setup = true }
+            if (exporting && ready != null && exports != null) ExportSheet(ready.score, ready.title, ready.partView, exports) { exporting = false }
             if (ready != null && viewModel != null) {
                 AnimatedVisibility(playback.panel, enter = expandVertically(StaveMotion.size) + fadeIn(), exit = shrinkVertically(StaveMotion.size) + fadeOut()) {
                     TransportStrip(playback, viewModel, { mixer = true })
@@ -239,7 +242,7 @@ private fun EditableScore(s: NotationUi.Ready, vm: NotationViewModel?, paper: Co
 }
 
 @Composable
-private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, playback: PlaybackUi, onBack: () -> Unit, onSetup: () -> Unit) {
+private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, playback: PlaybackUi, onBack: () -> Unit, onExport: (() -> Unit)? = null, onSetup: () -> Unit) {
     val haptics = rememberHaptics()
     val editing = ready?.editing == true
     Row(Modifier.fillMaxWidth().height(BarHeight), verticalAlignment = Alignment.CenterVertically) {
@@ -297,6 +300,7 @@ private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, playback: P
                         )
                         DropdownMenuItem(text = { Text("Score setup") }, leadingIcon = { Icon(Icons.Outlined.Tune, null) }, onClick = { menu = false; onSetup() })
                         DropdownMenuItem(text = { Text("Playback options") }, leadingIcon = { Icon(Icons.Outlined.GraphicEq, null) }, onClick = { menu = false; vm.setPlaybackPanel(true) })
+                        if (onExport != null) DropdownMenuItem(text = { Text("Export…") }, leadingIcon = { Icon(Icons.Outlined.IosShare, null) }, onClick = { menu = false; onExport() })
                         PartsMenuItems(ready.score, ready.partView) { menu = false; vm.showPart(it) }
                     }
                 }
@@ -305,6 +309,7 @@ private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, playback: P
                     haptics.toggle(!ready.pageView); vm.setPageView(!ready.pageView)
                 }
                 BarIcon(Icons.Outlined.Tune, "Score setup", onClick = onSetup)
+                if (onExport != null) BarIcon(Icons.Outlined.IosShare, "Export", onClick = onExport)
                 if (ready.score.parts.size > 1) {
                     var parts by remember { mutableStateOf(false) }
                     Box {

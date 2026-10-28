@@ -83,6 +83,7 @@ class ScoreImporter @Inject constructor(
     private val scores: ScoreRepository,
     private val pageEdits: PageEditService,
     private val archive: StaveArchive,
+    private val notation: com.stave.data.notation.NotationRepository,
 ) {
     /** [onProgress] gets (done, total, name of the file being worked on). */
     suspend fun import(request: ImportRequest, onProgress: suspend (Int, Int, String) -> Unit = { _, _, _ -> }): ImportReport {
@@ -118,7 +119,12 @@ class ScoreImporter @Inject constructor(
                 val produced = try {
                     val fetched = fetch(source, dir, 1)
                     onProgress(i, total, fetched.name)
-                    if (fetched.isArchive) {
+                    if (fetched.kind in NOTATION) {
+                        // MusicXML or MIDI: a composed score, editable in Stave.
+                        val id = importNotation(fetched)
+                        dir.deleteRecursively()
+                        listOf(ImportItem(fetched.name, scoreId = id))
+                    } else                     if (fetched.isArchive) {
                         // A .stave file: its scores, setlists and folders join the library as they are.
                         val result = fetched.file.inputStream().use { archive.import(it) }
                         dir.deleteRecursively()
@@ -147,6 +153,7 @@ class ScoreImporter @Inject constructor(
             val pages = mutableListOf<Page>()
             request.sources.forEachIndexed { i, source ->
                 val f = fetch(source, dir, i + 1)
+                if (f.kind in NOTATION) throw ImportException("MusicXML and MIDI files are imported on their own, not joined to other pages.")
                 onProgress(i, total, f.name)
                 fetched += f
                 pages += pagesFor(f, pages.size, request.autoCrop)
@@ -175,7 +182,7 @@ class ScoreImporter @Inject constructor(
         return scores.addScore(score, pages)
     }
 
-    private class Fetched(val file: File, val name: String, val isPdf: Boolean, val hash: String, val isArchive: Boolean = false)
+    private class Fetched(val file: File, val name: String, val isPdf: Boolean, val hash: String, val isArchive: Boolean = false, val kind: String = "")
 
     /** Brings a source into [dir] and works out what it is from its first bytes, not its name. */
     private suspend fun fetch(source: ImportSource, dir: File, index: Int): Fetched = withContext(Dispatchers.IO) {
@@ -193,14 +200,36 @@ class ScoreImporter @Inject constructor(
             input.use { copyLimited(DigestInputStream(it, digest), temp) }
         }
         val kind = sniff(temp) ?: throw ImportException(
-            if (source.isUrl) "That link isn't a PDF or an image. Try the direct link to the file." else "Only PDFs, images and Stave files can be imported",
+            if (source.isUrl) "That link isn't a PDF or an image. Try the direct link to the file." else "Only PDFs, images, MusicXML, MIDI and Stave files can be imported",
         )
-        val target = File(dir, when (kind) { "pdf" -> "source-%02d.pdf".format(index); "stave" -> "incoming.stave"; else -> "page-%03d.$kind".format(index) })
+        val target = File(dir, when (kind) { "pdf" -> "source-%02d.pdf".format(index); "stave" -> "incoming.stave"; in NOTATION -> "incoming.$kind"; else -> "page-%03d.$kind".format(index) })
         if (!temp.renameTo(target)) {
             temp.copyTo(target, overwrite = true)
             temp.delete()
         }
-        Fetched(target, name, kind == "pdf", digest.digest().joinToString("") { "%02x".format(it) }, isArchive = kind == "stave")
+        Fetched(target, name, kind == "pdf", digest.digest().joinToString("") { "%02x".format(it) }, isArchive = kind == "stave", kind = kind)
+    }
+
+    /** Reads a MusicXML, .mxl or MIDI file into a new composed score. */
+    private suspend fun importNotation(f: Fetched): Long {
+        val bytes = f.file.readBytes()
+        val fallbackTitle = titleFromFileName(f.name)
+        val score = try {
+            withContext(Dispatchers.Default) {
+                val ids = com.stave.data.notation.NotationRepository.ids
+                when (f.kind) {
+                    "musicxml" -> com.stave.notation.io.MusicXmlImport.read(com.stave.notation.io.MusicXmlImport.decode(bytes), ids)
+                    "mxl" -> com.stave.notation.io.MusicXmlImport.readMxl(bytes, ids)
+                    else -> com.stave.notation.io.MidiImport.read(bytes, ids, fallbackTitle)
+                }
+            }
+        } catch (e: com.stave.notation.io.ImportException) {
+            throw ImportException(e.message ?: "This file couldn't be read")
+        } catch (e: Exception) {
+            throw ImportException("This file couldn't be read as music")
+        }
+        val titled = if (score.info.title.isBlank()) score.copy(info = score.info.copy(title = fallbackTitle)) else score
+        return notation.create(titled)
     }
 
     private suspend fun pagesFor(f: Fetched, startOrder: Int, autoCrop: Boolean = false): List<Page> {
@@ -279,9 +308,13 @@ class ScoreImporter @Inject constructor(
         fun at(i: Int, vararg bytes: Int) = bytes.withIndex().all { (k, b) -> i + k < n && (head[i + k].toInt() and 0xFF) == b }
         return when {
             // A zip (Stave's own format) first: one could hold an uncompressed PDF near its start.
-            at(0, 0x50, 0x4B, 0x03, 0x04) -> "stave"
+            at(0, 0x50, 0x4B, 0x03, 0x04) -> if (isMxl(file)) "mxl" else "stave"
             // PDFs may have a little junk before the header; check the first KB.
             file.inputStream().use { s -> String(s.readNBytesCompat(1024), Charsets.ISO_8859_1).contains("%PDF-") } -> "pdf"
+            at(0, 0x4D, 0x54, 0x68, 0x64) -> "midi"
+            at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x52, 0x4D, 0x49, 0x44) -> "midi"
+            file.inputStream().use { s -> String(s.readNBytesCompat(4096), Charsets.UTF_8).let { t -> t.contains("<score-partwise") || t.contains("<score-timewise") } } -> "musicxml"
+            file.inputStream().use { s -> String(s.readNBytesCompat(4096), Charsets.UTF_16).let { t -> t.contains("<score-partwise") || t.contains("<score-timewise") } } -> "musicxml"
             at(0, 0xFF, 0xD8, 0xFF) -> "jpg"
             at(0, 0x89, 0x50, 0x4E, 0x47) -> "png"
             at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50) -> "webp"
@@ -335,11 +368,19 @@ class ScoreImporter @Inject constructor(
         else -> "Something went wrong importing this file"
     }
 
+    /** A compressed MusicXML file: a zip with the MusicXML container listing. */
+    private fun isMxl(file: File): Boolean = runCatching {
+        java.util.zip.ZipFile(file).use { z -> z.getEntry("META-INF/container.xml") != null }
+    }.getOrDefault(false)
+
     private class ImportException(message: String) : Exception(message)
 
     companion object {
         /** 300 MB: far beyond any real score, small enough to stop a runaway download. */
         const val MAX_BYTES = 300L * 1024 * 1024
+
+        /** Kinds read as notation (composed scores) rather than pages. */
+        val NOTATION = setOf("musicxml", "mxl", "midi")
 
         /** "Clair_de_Lune-(Debussy).pdf" → "Clair de Lune (Debussy)". */
         fun titleFromFileName(name: String): String {

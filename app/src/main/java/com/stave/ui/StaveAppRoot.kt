@@ -318,6 +318,7 @@ fun StaveAppRoot(nav: NavHostController = rememberNavController()) {
                         com.stave.ui.notation.NotationScreen(
                             viewModel = hiltViewModel<com.stave.ui.notation.NotationViewModel, com.stave.ui.notation.NotationViewModel.Factory>(key = "notation-$id") { f -> f.create(id) },
                             onBack = { nav.popBackStack() },
+                            exports = hiltViewModel<com.stave.ui.notation.ExportViewModel>(),
                         )
                     }
                     composable<StorageRoute> {

@@ -121,6 +121,7 @@ dependencies {
     // The notation editor's engine (pure Kotlin modules).
     implementation(project(":notation:engrave"))
     implementation(project(":notation:synth"))
+    implementation(project(":notation:io"))
     implementation(libs.androidx.glance.appwidget)
     // Installs the baseline profile (src/main/baseline-prof.txt) on devices without Play Store compilation.
     implementation(libs.androidx.profileinstaller)

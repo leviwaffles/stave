@@ -43,7 +43,7 @@ class AnnotationsTest {
     private val renderer = PageRenderer()
     private val thumbs = ThumbnailMaker(renderer)
     private val pages = PageEditService(env.db, env.files, renderer, thumbs, env.scores)
-    private val importer = ScoreImporter(env.context, env.files, renderer, thumbs, env.scores, pages, com.stave.data.archive.StaveArchive(env.db, env.files, thumbs))
+    private val importer = ScoreImporter(env.context, env.files, renderer, thumbs, env.scores, pages, com.stave.data.archive.StaveArchive(env.db, env.files, thumbs), com.stave.data.notation.NotationRepository(env.context, env.files, env.scores))
     private val repo = AnnotationRepositoryImpl(env.db)
     private val exporter = AnnotatedPdfExporter(env.context, renderer, env.scores, repo)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

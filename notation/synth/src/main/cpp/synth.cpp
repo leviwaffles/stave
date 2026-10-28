@@ -178,6 +178,14 @@ public:
         if (stream_) { stream_->stop(); stream_->close(); stream_.reset(); }
     }
 
+    /** Offline rendering (no audio stream): the sample rate to render at. */
+    void setRate(int rate) {
+        while (busy_.test_and_set(std::memory_order_acquire)) std::this_thread::yield();
+        rate_ = rate;
+        for (int i = 0; i < count_; i++) tsf_set_output(sounds_[i].f, TSF_STEREO_INTERLEAVED, rate_, -6.0f);
+        busy_.clear(std::memory_order_release);
+    }
+
     int rate() const { return rate_; }
     int64_t frames() const { return rendered_.load(std::memory_order_acquire); }
 
@@ -380,6 +388,17 @@ Java_com_stave_notation_synth_NativeSynth_nativeRate(JNIEnv*, jclass, jlong h) {
 
 JNIEXPORT jlong JNICALL
 Java_com_stave_notation_synth_NativeSynth_nativeFrames(JNIEnv*, jclass, jlong h) { return engine(h)->frames(); }
+
+JNIEXPORT void JNICALL
+Java_com_stave_notation_synth_NativeSynth_nativeSetRate(JNIEnv*, jclass, jlong h, jint rate) { engine(h)->setRate(rate); }
+
+// Offline: renders [frames] stereo frames into [out] (interleaved), applying queued commands on the way.
+JNIEXPORT void JNICALL
+Java_com_stave_notation_synth_NativeSynth_nativeRender(JNIEnv* env, jclass, jlong h, jfloatArray out, jint frames) {
+    jfloat* buf = env->GetFloatArrayElements(out, nullptr);
+    engine(h)->onAudioReady(nullptr, buf, frames);
+    env->ReleaseFloatArrayElements(out, buf, 0);
+}
 
 JNIEXPORT jlong JNICALL
 Java_com_stave_notation_synth_NativeSynth_nativeLatency(JNIEnv*, jclass, jlong h) { return engine(h)->latency(); }

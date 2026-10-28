@@ -38,12 +38,14 @@ class TextIndex @Inject constructor(
     @ApplicationContext private val context: Context,
     db: StaveDatabase,
     private val settings: SettingsStore,
+    /** Words of composed scores (lyrics and text), searchable without reading pages. */
+    private val composed: com.stave.data.notation.ComposedText = com.stave.data.notation.ComposedText(context),
 ) {
     private val dao = db.scores()
 
     /** Score id -> (page index, text) for every page read so far. */
-    val pageTexts: Flow<Map<Long, List<Pair<Int, String>>>> = dao.observePageTexts().map { rows ->
-        rows.groupBy({ it.scoreId }, { it.pageOrder to it.ocrText })
+    val pageTexts: Flow<Map<Long, List<Pair<Int, String>>>> = combine(dao.observePageTexts(), composed.texts) { rows, words ->
+        rows.groupBy({ it.scoreId }, { it.pageOrder to it.ocrText }) + words.mapValues { (_, text) -> listOf(0 to text) }
     }
 
     val progress: Flow<TextIndexProgress> = combine(dao.observeReadCount(), dao.observePageCount()) { r, t -> TextIndexProgress(r, t) }
