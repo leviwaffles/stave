@@ -13,6 +13,11 @@ interface AudioOut {
     fun now(events: List<SynthEvent>)
     /** Drops everything queued and silences all notes and clicks. */
     fun flush()
+    /**
+     * Gets these General MIDI [programs] (and the drum kit when [drums]) ready to sound, dropping any
+     * others; slow (decoding), so never on the main thread. False if they couldn't be loaded.
+     */
+    fun prepare(programs: Set<Int>, drums: Boolean): Boolean = true
 }
 
 /**

@@ -5,8 +5,8 @@ import com.stave.notation.playback.AudioOut
 import com.stave.notation.playback.SynthEvent
 
 /**
- * The SoundFont synth in C++ (TinySoundFont through Oboe), as an [AudioOut]. [load] decodes the
- * sounds, which takes a few seconds: call it off the main thread, once.
+ * The SoundFont synth in C++ (TinySoundFont through Oboe), as an [AudioOut]. [load] maps the sound
+ * file and starts audio; [prepare] decodes the instruments a score uses (off the main thread).
  */
 class NativeSynth private constructor(private var handle: Long) : AudioOut {
     override val sampleRate: Int get() = if (handle != 0L) nativeRate(handle) else 48_000
@@ -23,6 +23,9 @@ class NativeSynth private constructor(private var handle: Long) : AudioOut {
         handle = 0
         if (h != 0L) { nativeClose(h); nativeDestroy(h) }
     }
+
+    override fun prepare(programs: Set<Int>, drums: Boolean): Boolean =
+        handle != 0L && nativeLoad(handle, programs.sorted().toIntArray(), drums)
 
     override fun frames(): Long = if (handle != 0L) nativeFrames(handle) else 0L
     override fun latency(): Long = if (handle != 0L) nativeLatency(handle) else 0L
@@ -81,7 +84,7 @@ class NativeSynth private constructor(private var handle: Long) : AudioOut {
 
         init { System.loadLibrary("stavesynth") }
 
-        /** Decodes the bundled sounds and opens the audio stream; null if either fails. */
+        /** Maps the bundled sounds and opens the audio stream; null if either fails. Nothing sounds until [prepare]. */
         fun load(assets: AssetManager, sounds: String = SOUNDS): NativeSynth? {
             val h = nativeCreate(assets, sounds)
             if (h == 0L) return null
@@ -89,6 +92,7 @@ class NativeSynth private constructor(private var handle: Long) : AudioOut {
         }
 
         @JvmStatic private external fun nativeCreate(assets: AssetManager, path: String): Long
+        @JvmStatic private external fun nativeLoad(handle: Long, programs: IntArray, drums: Boolean): Boolean
         @JvmStatic private external fun nativeOpen(handle: Long): Boolean
         @JvmStatic private external fun nativeClose(handle: Long)
         @JvmStatic private external fun nativeDestroy(handle: Long)

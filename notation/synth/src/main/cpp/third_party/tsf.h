@@ -330,7 +330,7 @@ typedef char tsf_char20[20];
 struct tsf
 {
 	struct tsf_preset* presets;
-	float* fontSamples;
+	short* fontSamples; // Stave: 16-bit, half the memory of floats
 	struct tsf_voice* voices;
 	struct tsf_channels* channels;
 
@@ -907,19 +907,50 @@ static int tsf_decode_ogg(const tsf_u8 *pSmpl, const tsf_u8 *pSmplEnd, float** p
 	return 1;
 }
 
+// Stave: decode only the samples of presets that tsf_want_preset accepts (all when it is NULL),
+// so a score with a few instruments doesn't hold the whole General MIDI set in memory.
+typedef int (*tsf_preset_filter)(int bank, int preset, void* user);
+static tsf_preset_filter tsf_want_preset = TSF_NULL;
+static void* tsf_want_user = TSF_NULL;
+
+static unsigned char* tsf_used_samples(struct tsf_hydra* h)
+{
+	int p, b, g, ib, ig; unsigned char* use;
+	if (!tsf_want_preset) return TSF_NULL;
+	use = (unsigned char*)TSF_MALLOC(h->shdrNum ? h->shdrNum : 1);
+	if (!use) return TSF_NULL;
+	TSF_MEMSET(use, 0, h->shdrNum);
+	for (p = 0; p < h->phdrNum - 1; p++)
+	{
+		struct tsf_hydra_phdr* ph = &h->phdrs[p];
+		if (!tsf_want_preset(ph->bank, ph->preset, tsf_want_user)) continue;
+		for (b = ph->presetBagNdx; b < h->phdrs[p + 1].presetBagNdx && b < h->pbagNum - 1; b++)
+			for (g = h->pbags[b].genNdx; g < h->pbags[b + 1].genNdx && g < h->pgenNum; g++)
+			{
+				int inst = h->pgens[g].genAmount.wordAmount;
+				if (h->pgens[g].genOper != 41 || inst >= h->instNum - 1) continue;
+				for (ib = h->insts[inst].instBagNdx; ib < h->insts[inst + 1].instBagNdx && ib < h->ibagNum - 1; ib++)
+					for (ig = h->ibags[ib].instGenNdx; ig < h->ibags[ib + 1].instGenNdx && ig < h->igenNum; ig++)
+						if (h->igens[ig].genOper == 53 && h->igens[ig].genAmount.wordAmount < h->shdrNum) use[h->igens[ig].genAmount.wordAmount] = 1;
+			}
+	}
+	return use;
+}
+
 static int tsf_decode_sf3_samples(const void* rawBuffer, float** pFloatBuffer, unsigned int* pSmplCount, struct tsf_hydra *hydra)
 {
 	const tsf_u8* smplBuffer = (const tsf_u8*)rawBuffer;
 	tsf_u32 smplLength = *pSmplCount, resNum = 0, resMax = 0, resInitial = (smplLength > 0x100000 ? (smplLength & ~0xFFFFF) : 65536);
 	float *res = TSF_NULL, *oldres;
 	int i, shdrLast = hydra->shdrNum - 1, is_sf3 = 0;
+	unsigned char* used = tsf_used_samples(hydra); // Stave
 	for (i = 0; i <= shdrLast; i++)
 	{
 		struct tsf_hydra_shdr *shdr = &hydra->shdrs[i];
 		if (shdr->sampleType & 0x30) // compression flags (sometimes Vorbis flag)
 		{
 			const tsf_u8 *pSmpl = smplBuffer + shdr->start, *pSmplEnd = smplBuffer + shdr->end;
-			if (pSmpl + 4 > pSmplEnd || !TSF_FourCCEquals(pSmpl, "OggS"))
+			if ((used && !used[i]) || /* Stave */ pSmpl + 4 > pSmplEnd || !TSF_FourCCEquals(pSmpl, "OggS"))
 			{
 				shdr->start = shdr->end = shdr->startLoop = shdr->endLoop = 0;
 				continue;
@@ -929,7 +960,7 @@ static int tsf_decode_sf3_samples(const void* rawBuffer, float** pFloatBuffer, u
 			shdr->start = resNum;
 			shdr->startLoop += resNum;
 			shdr->endLoop += resNum;
-			if (!tsf_decode_ogg(pSmpl, pSmplEnd, &res, &resNum, &resMax, resInitial)) { TSF_FREE(res); return 0; }
+			if (!tsf_decode_ogg(pSmpl, pSmplEnd, &res, &resNum, &resMax, resInitial)) { TSF_FREE(res); TSF_FREE(used); return 0; }
 			shdr->end = resNum;
 			is_sf3 = 1;
 		}
@@ -965,6 +996,7 @@ static int tsf_decode_sf3_samples(const void* rawBuffer, float** pFloatBuffer, u
 		}
 	}
 
+	TSF_FREE(used); // Stave
 	// Trim the sample buffer down then return success (unless out of memory)
 	if (!(*pFloatBuffer = (float*)TSF_REALLOC(res, resNum * sizeof(float)))) *pFloatBuffer = res;
 	*pSmplCount = resNum;
@@ -1220,7 +1252,7 @@ static void tsf_voice_calcpitchratio(struct tsf_voice* v, float pitchShift, floa
 static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, int numSamples)
 {
 	struct tsf_region* region = v->region;
-	float* input = f->fontSamples;
+	short* input = f->fontSamples; // Stave
 	float* outL = outputBuffer;
 	float* outR = (f->outputmode == TSF_STEREO_UNWEAVED ? outL + numSamples : TSF_NULL);
 
@@ -1292,7 +1324,7 @@ static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, i
 					unsigned int pos = (unsigned int)tmpSourceSamplePosition, nextPos = (pos >= tmpLoopEnd && isLooping ? tmpLoopStart : pos + 1);
 
 					// Simple linear interpolation.
-					float alpha = (float)(tmpSourceSamplePosition - pos), val = (input[pos] * (1.0f - alpha) + input[nextPos] * alpha);
+					float alpha = (float)(tmpSourceSamplePosition - pos), val = (input[pos] * (1.0f - alpha) + input[nextPos] * alpha) * (1.0f / 32767.0f);
 
 					// Low-pass filter.
 					if (tmpLowpass.active) val = tsf_voice_lowpass_process(&tmpLowpass, val);
@@ -1313,7 +1345,7 @@ static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, i
 					unsigned int pos = (unsigned int)tmpSourceSamplePosition, nextPos = (pos >= tmpLoopEnd && isLooping ? tmpLoopStart : pos + 1);
 
 					// Simple linear interpolation.
-					float alpha = (float)(tmpSourceSamplePosition - pos), val = (input[pos] * (1.0f - alpha) + input[nextPos] * alpha);
+					float alpha = (float)(tmpSourceSamplePosition - pos), val = (input[pos] * (1.0f - alpha) + input[nextPos] * alpha) * (1.0f / 32767.0f);
 
 					// Low-pass filter.
 					if (tmpLowpass.active) val = tsf_voice_lowpass_process(&tmpLowpass, val);
@@ -1333,7 +1365,7 @@ static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, i
 					unsigned int pos = (unsigned int)tmpSourceSamplePosition, nextPos = (pos >= tmpLoopEnd && isLooping ? tmpLoopStart : pos + 1);
 
 					// Simple linear interpolation.
-					float alpha = (float)(tmpSourceSamplePosition - pos), val = (input[pos] * (1.0f - alpha) + input[nextPos] * alpha);
+					float alpha = (float)(tmpSourceSamplePosition - pos), val = (input[pos] * (1.0f - alpha) + input[nextPos] * alpha) * (1.0f / 32767.0f);
 
 					// Low-pass filter.
 					if (tmpLowpass.active) val = tsf_voice_lowpass_process(&tmpLowpass, val);
@@ -1438,8 +1470,17 @@ TSFDEF tsf* tsf_load(struct tsf_stream* stream)
 		if (res) TSF_MEMSET(res, 0, sizeof(tsf));
 		if (!res || !tsf_load_presets(res, &hydra, smplCount)) goto out_of_memory;
 		res->outSampleRate = 44100.0f;
-		res->fontSamples = floatBuffer;
-		floatBuffer = TSF_NULL; // don't free below
+		// Stave: keep the samples as 16-bit (they were 16-bit before compression).
+		{
+			tsf_u32 n; short* shorts = (short*)TSF_MALLOC((smplCount ? smplCount : 1) * sizeof(short));
+			if (!shorts) goto out_of_memory;
+			for (n = 0; n < smplCount; n++)
+			{
+				float v = floatBuffer[n] * 32767.0f;
+				shorts[n] = (short)(v > 32767.0f ? 32767 : (v < -32768.0f ? -32768 : (int)(v + (v >= 0 ? 0.5f : -0.5f))));
+			}
+			res->fontSamples = shorts;
+		}
 	}
 	if (0)
 	{

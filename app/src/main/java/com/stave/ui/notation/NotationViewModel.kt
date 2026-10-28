@@ -132,6 +132,8 @@ class NotationViewModel @AssistedInject constructor(
     private var playStarts: List<Fraction> = emptyList()
     /** Counts runs of playback, so a finished old run can't mark a newer one stopped. */
     @Volatile private var playRun = 0
+    /** The instruments last asked of the player, so it decodes again only when they change. */
+    private var preparedSounds: List<com.stave.notation.playback.PartSound>? = null
 
     private var entry: LibraryScore? = null
     private var store: DocumentStore? = null
@@ -445,6 +447,8 @@ class NotationViewModel @AssistedInject constructor(
     private fun publish(started: Long = 0) {
         val s = session ?: return
         val score = s.score
+        val sounds = Interpreter.sounds(score)
+        if (sounds != preparedSounds) { preparedSounds = sounds; player.prepare(sounds) }
         val editor = s.state
         val cached = laidOut
         if (cached != null && cached.score === score && cached.part == partView && ((cached.pages != null) == (pageView || partView != null))) {

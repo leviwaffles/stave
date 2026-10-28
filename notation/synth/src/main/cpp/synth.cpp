@@ -10,6 +10,7 @@
 #include <oboe/Oboe.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -87,15 +88,50 @@ struct Click {
 
 class Engine : public oboe::AudioStreamDataCallback, public oboe::AudioStreamErrorCallback {
 public:
-    ~Engine() { close(); if (tsf_) tsf_close(tsf_); }
+    /** [data] is the SoundFont, mapped from the APK; it must outlive the engine ([asset] owns it). */
+    Engine(AAsset* asset, const void* data, int size) : asset_(asset), data_(data), size_(size) {
+        for (int ch = 0; ch < 16; ch++) { preset_[ch] = 0; drums_[ch] = ch == 9; volume_[ch] = 1.0f; pan_[ch] = 0.5f; }
+    }
 
-    bool load(const void* data, int size) {
-        tsf* f = tsf_load_memory(data, size);
+    ~Engine() {
+        close();
+        if (tsf_) tsf_close(tsf_);
+        if (asset_) AAsset_close(asset_);
+    }
+
+    /**
+     * Decodes just the sounds for these General MIDI [programs] (and the drum kit), then swaps them
+     * in for the audio thread. Decoding every instrument would take most of a gigabyte.
+     */
+    bool load(const std::vector<int>& programs, bool drums) {
+        std::lock_guard<std::mutex> loading(loadLock_);
+        struct Want { const std::vector<int>* programs; bool drums; } want{&programs, drums};
+        tsf_want_user = &want;
+        tsf_want_preset = [](int bank, int preset, void* user) -> int {
+            auto* w = static_cast<Want*>(user);
+            if (bank == 128) return w->drums && preset == 0;
+            if (bank != 0) return 0;
+            for (int p : *w->programs) if (p == preset) return 1;
+            return 0;
+        };
+        tsf* f = tsf_load_memory(data_, size_);
+        tsf_want_preset = nullptr;
+        tsf_want_user = nullptr;
         if (!f) return false;
         tsf_set_max_voices(f, 256);
-        // Make all sixteen channels now, so the audio thread never allocates.
-        for (int ch = 0; ch < 16; ch++) tsf_channel_set_presetnumber(f, ch, 0, ch == 9);
+        tsf_set_output(f, TSF_STEREO_INTERLEAVED, rate_, -6.0f);
+        // Make all sixteen channels now, set as the old sounds were, so the audio thread never allocates.
+        for (int ch = 0; ch < 16; ch++) {
+            tsf_channel_set_presetnumber(f, ch, preset_[ch], drums_[ch]);
+            tsf_channel_set_volume(f, ch, volume_[ch]);
+            tsf_channel_set_pan(f, ch, pan_[ch]);
+        }
+        // Swap: the audio thread holds busy_ while it renders, so wait for a gap (it never waits for us).
+        while (busy_.test_and_set(std::memory_order_acquire)) std::this_thread::yield();
+        tsf* old = tsf_;
         tsf_ = f;
+        busy_.clear(std::memory_order_release);
+        if (old) tsf_close(old);
         return true;
     }
 
@@ -142,6 +178,9 @@ public:
     oboe::DataCallbackResult onAudioReady(oboe::AudioStream*, void* audio, int32_t frames) override {
         auto* out = static_cast<float*>(audio);
         std::memset(out, 0, sizeof(float) * 2 * frames);
+        // Sounds being swapped (or none yet): a moment of silence, never a wait.
+        if (busy_.test_and_set(std::memory_order_acquire)) { rendered_ += frames; return oboe::DataCallbackResult::Continue; }
+        struct Release { std::atomic_flag& f; ~Release() { f.clear(std::memory_order_release); } } release{busy_};
         if (!tsf_) { rendered_ += frames; return oboe::DataCallbackResult::Continue; }
 
         while (auto* c = immediate_.peek()) { apply(*c); immediate_.pop(); }
@@ -181,9 +220,18 @@ private:
         switch (c.kind) {
             case NOTE_ON: tsf_channel_note_on(tsf_, c.a, c.b, c.c); break;
             case NOTE_OFF: tsf_channel_note_off(tsf_, c.a, c.b); break;
-            case PROGRAM: tsf_channel_set_presetnumber(tsf_, c.a, c.b, c.c > 0.5f); break;
-            case VOLUME: tsf_channel_set_volume(tsf_, c.a, c.c); break;
-            case PAN: tsf_channel_set_pan(tsf_, c.a, c.c); break;
+            case PROGRAM:
+                if (c.a >= 0 && c.a < 16) { preset_[c.a] = c.b; drums_[c.a] = c.c > 0.5f; }
+                tsf_channel_set_presetnumber(tsf_, c.a, c.b, c.c > 0.5f);
+                break;
+            case VOLUME:
+                if (c.a >= 0 && c.a < 16) volume_[c.a] = c.c;
+                tsf_channel_set_volume(tsf_, c.a, c.c);
+                break;
+            case PAN:
+                if (c.a >= 0 && c.a < 16) pan_[c.a] = c.c;
+                tsf_channel_set_pan(tsf_, c.a, c.c);
+                break;
             case CLICK: click_.start(c.c > 0.5f, rate_); break;
             case ALL_OFF: tsf_note_off_all(tsf_); break;
             case FLUSH:
@@ -195,7 +243,16 @@ private:
         }
     }
 
+    AAsset* asset_;
+    const void* data_;
+    int size_;
     tsf* tsf_ = nullptr;
+    std::atomic_flag busy_ = ATOMIC_FLAG_INIT;
+    std::mutex loadLock_;
+    // Each channel's settings, carried over when the sounds are reloaded.
+    int preset_[16];
+    bool drums_[16];
+    float volume_[16], pan_[16];
     std::shared_ptr<oboe::AudioStream> stream_;
     std::mutex streamLock_, producer_;
     Queue timed_{1 << 15}, immediate_{1 << 10};
@@ -217,11 +274,22 @@ Java_com_stave_notation_synth_NativeSynth_nativeCreate(JNIEnv* env, jclass, jobj
     AAsset* asset = AAssetManager_open(manager, name, AASSET_MODE_BUFFER);
     env->ReleaseStringUTFChars(path, name);
     if (!asset) return 0;
-    auto* e = new Engine();
-    bool ok = e->load(AAsset_getBuffer(asset), int(AAsset_getLength(asset)));
-    AAsset_close(asset);
-    if (!ok) { delete e; return 0; }
-    return reinterpret_cast<jlong>(e);
+    const void* data = AAsset_getBuffer(asset);
+    if (!data) { AAsset_close(asset); return 0; }
+    // The file stays mapped (it is stored uncompressed in the APK); sounds are decoded on demand.
+    return reinterpret_cast<jlong>(new Engine(asset, data, int(AAsset_getLength(asset))));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_stave_notation_synth_NativeSynth_nativeLoad(JNIEnv* env, jclass, jlong h, jintArray programs, jboolean drums) {
+    jsize n = env->GetArrayLength(programs);
+    std::vector<int> list(n);
+    if (n > 0) env->GetIntArrayRegion(programs, 0, n, list.data());
+    auto t0 = std::chrono::steady_clock::now();
+    bool ok = engine(h)->load(list, drums);
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    LOG("loaded %d instruments%s in %lld ms", int(n), drums ? " and drums" : "", (long long) ms);
+    return ok;
 }
 
 JNIEXPORT jboolean JNICALL

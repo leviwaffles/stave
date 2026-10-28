@@ -2,6 +2,7 @@ package com.stave.data.audio
 
 import android.content.Context
 import com.stave.notation.playback.AudioOut
+import com.stave.notation.playback.PartSound
 import com.stave.notation.playback.Performance
 import com.stave.notation.playback.PlayOptions
 import com.stave.notation.playback.Schedule
@@ -64,6 +65,8 @@ class ScorePlayer @Inject constructor(private val bank: SoundBank) {
     private var idleClose: Job? = null
     private var users = 0
     private var onEnd: (() -> Unit)? = null
+    /** The instruments decoded now: General MIDI programs, and whether the drum kit is. */
+    @Volatile private var loaded: Pair<Set<Int>, Boolean>? = null
 
     private val _sounds = MutableStateFlow(Sounds.NOT_LOADED)
     /** Whether the instrument sounds are ready (loading takes a few seconds the first time). */
@@ -88,11 +91,25 @@ class ScorePlayer @Inject constructor(private val bank: SoundBank) {
     private fun ensureOpen(): AudioOut? {
         out?.let { return it }
         if (_sounds.value == Sounds.FAILED) return null
-        _sounds.value = Sounds.LOADING
         val o = bank.open()
         out = o
-        _sounds.value = if (o != null) Sounds.READY else Sounds.FAILED
+        loaded = null
+        if (o == null) _sounds.value = Sounds.FAILED
         return o
+    }
+
+    /** Decodes exactly the instruments [sounds] use (the sounds of one score), if not already. */
+    fun prepare(sounds: List<PartSound>) = scope.launch { need(sounds) }
+
+    private fun need(sounds: List<PartSound>): Boolean {
+        val o = ensureOpen() ?: return false
+        val want = sounds.filter { !it.percussion }.map { it.program }.toSet() to sounds.any { it.percussion }
+        if (loaded == want) return true
+        _sounds.value = Sounds.LOADING
+        val ok = o.prepare(want.first, want.second)
+        loaded = if (ok) want else null
+        _sounds.value = if (ok) Sounds.READY else Sounds.FAILED
+        return ok
     }
 
     /** Audio output costs battery while open: close it after a quiet spell. */
@@ -100,7 +117,7 @@ class ScorePlayer @Inject constructor(private val bank: SoundBank) {
         idleClose?.cancel()
         idleClose = scope.launch {
             delay(IDLE_MS)
-            if (transport?.playing != true) { out = null; bank.close(); if (_sounds.value == Sounds.READY) _sounds.value = Sounds.NOT_LOADED }
+            if (transport?.playing != true) { out?.prepare(emptySet(), false); out = null; loaded = null; bank.close(); if (_sounds.value == Sounds.READY) _sounds.value = Sounds.NOT_LOADED }
         }
     }
 
@@ -108,7 +125,8 @@ class ScorePlayer @Inject constructor(private val bank: SoundBank) {
     fun play(performance: Performance, options: PlayOptions, ended: () -> Unit = {}) = scope.launch {
         stopNow()
         idleClose?.cancel()
-        val o = ensureOpen() ?: return@launch ended()
+        if (!need(performance.sounds)) return@launch ended()
+        val o = out ?: return@launch ended()
         val t = Transport(o).also { transport = it }
         onEnd = ended
         t.start(Schedule(performance, o.sampleRate, options))
@@ -148,7 +166,9 @@ class ScorePlayer @Inject constructor(private val bank: SoundBank) {
      * false when the instrument sounds aren't ready, so the caller can use the simple preview.
      */
     fun preview(channel: Int, program: Int, percussion: Boolean, keys: List<Int>, velocity: Int = 90, millis: Long = 600): Boolean {
-        if (_sounds.value != Sounds.READY || keys.isEmpty()) return false
+        val have = loaded
+        if (_sounds.value != Sounds.READY || keys.isEmpty() || have == null) return false
+        if (if (percussion) !have.second else program !in have.first) return false
         scope.launch {
             idleClose?.cancel()
             val o = out ?: return@launch
