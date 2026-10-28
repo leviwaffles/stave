@@ -308,6 +308,20 @@ class NotationEditorTest {
         poll { !vm.playback.value.panel }
     }
 
+    @Test fun `playback carries on in the new sound when the instrument changes`() {
+        val score = Scores.singleStaff(IdSource.counter(), ScoreInfo("Long"), measures = 40)
+        val vm = open(score)
+        vm.play()
+        poll { vm.playback.value.playing && vm.playhead.value != null }
+        val audio = sounds.audio!!
+        vm.changeInstrument(vm.ready().score.parts[0].id, "flute")
+        // The flute's sound (program 73) is set up, and it's still playing.
+        poll(timeoutMs = 10_000) { audio.immediate.any { it is com.stave.notation.playback.SynthEvent.Program && it.program == 73 } }
+        poll { vm.playback.value.playing && vm.playhead.value != null }
+        vm.stopPlayback()
+        poll { !vm.playback.value.playing }
+    }
+
     @Test fun `a quartet - write on any staff, manage instruments, and view one part`() {
         val vm = open(Scores.forInstruments(IdSource.counter(), ScoreInfo("Quartet", composer = "Me"), listOf("violin", "violin", "viola", "cello"), measures = 8))
         click("Edit")

@@ -966,6 +966,8 @@ static int tsf_decode_sf3_samples(const void* rawBuffer, float** pFloatBuffer, u
 		}
 		else // raw PCM sample
 		{
+			// Stave: skip unwanted raw samples too; later ones then take the relocating path below.
+			if (used && !used[i]) { shdr->start = shdr->end = shdr->startLoop = shdr->endLoop = 0; is_sf3 = 1; continue; }
 			float *out; short *in = (short*)smplBuffer + resNum, *inEnd; tsf_u32 oldResNum = resNum;
 			if (is_sf3) // Fix up sample indices in shdr
 			{

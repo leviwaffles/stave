@@ -448,7 +448,15 @@ class NotationViewModel @AssistedInject constructor(
         val s = session ?: return
         val score = s.score
         val sounds = Interpreter.sounds(score)
-        if (sounds != preparedSounds) { preparedSounds = sounds; player.prepare(sounds) }
+        if (sounds != preparedSounds) {
+            preparedSounds = sounds
+            val loading = player.prepare(sounds)
+            // An instrument changed while playing: once its sounds are in, carry on from here with it.
+            if (_playback.value.playing) viewModelScope.launch {
+                loading.join()
+                if (_playback.value.playing && preparedSounds == sounds) play(_playhead.value)
+            }
+        }
         val editor = s.state
         val cached = laidOut
         if (cached != null && cached.score === score && cached.part == partView && ((cached.pages != null) == (pageView || partView != null))) {

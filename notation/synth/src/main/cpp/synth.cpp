@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -86,6 +87,15 @@ struct Click {
     }
 };
 
+/** One instrument's decoded sounds: a General MIDI program, or the drum kit. */
+struct Sound {
+    int program = 0;
+    bool drums = false;
+    tsf* f = nullptr;
+};
+
+constexpr int MAX_SOUNDS = 32;
+
 class Engine : public oboe::AudioStreamDataCallback, public oboe::AudioStreamErrorCallback {
 public:
     /** [data] is the SoundFont, mapped from the APK; it must outlive the engine ([asset] owns it). */
@@ -95,44 +105,47 @@ public:
 
     ~Engine() {
         close();
-        if (tsf_) tsf_close(tsf_);
+        for (int i = 0; i < count_; i++) tsf_close(sounds_[i].f);
         if (asset_) AAsset_close(asset_);
     }
 
     /**
-     * Decodes just the sounds for these General MIDI [programs] (and the drum kit), then swaps them
-     * in for the audio thread. Decoding every instrument would take most of a gigabyte.
+     * Makes exactly these General MIDI [programs] (and the drum kit) ready to sound. Each
+     * instrument is decoded on its own, so adding one leaves the others playing and only decodes
+     * the new one; the audio thread picks up the new set between two buffers and never waits.
      */
     bool load(const std::vector<int>& programs, bool drums) {
         std::lock_guard<std::mutex> loading(loadLock_);
-        struct Want { const std::vector<int>* programs; bool drums; } want{&programs, drums};
-        tsf_want_user = &want;
-        tsf_want_preset = [](int bank, int preset, void* user) -> int {
-            auto* w = static_cast<Want*>(user);
-            if (bank == 128) return w->drums && preset == 0;
-            if (bank != 0) return 0;
-            for (int p : *w->programs) if (p == preset) return 1;
-            return 0;
+        Sound next[MAX_SOUNDS];
+        int n = 0;
+        bool ok = true;
+        auto keep = [&](int program, bool isDrums) {
+            if (n >= MAX_SOUNDS) return;
+            for (int i = 0; i < count_; i++) {
+                if (sounds_[i].drums == isDrums && (isDrums || sounds_[i].program == program)) { next[n++] = sounds_[i]; return; }
+            }
+            tsf* f = decode(program, isDrums);
+            if (f) next[n++] = Sound{program, isDrums, f}; else ok = false;
         };
-        tsf* f = tsf_load_memory(data_, size_);
-        tsf_want_preset = nullptr;
-        tsf_want_user = nullptr;
-        if (!f) return false;
-        tsf_set_max_voices(f, 256);
-        tsf_set_output(f, TSF_STEREO_INTERLEAVED, rate_, -6.0f);
-        // Make all sixteen channels now, set as the old sounds were, so the audio thread never allocates.
-        for (int ch = 0; ch < 16; ch++) {
-            tsf_channel_set_presetnumber(f, ch, preset_[ch], drums_[ch]);
-            tsf_channel_set_volume(f, ch, volume_[ch]);
-            tsf_channel_set_pan(f, ch, pan_[ch]);
-        }
-        // Swap: the audio thread holds busy_ while it renders, so wait for a gap (it never waits for us).
+        for (int p : programs) keep(p, false);
+        if (drums) keep(0, true);
+
+        // Swap: the audio thread holds busy_ while it renders, so wait for a gap.
+        Sound old[MAX_SOUNDS];
+        int oldCount;
         while (busy_.test_and_set(std::memory_order_acquire)) std::this_thread::yield();
-        tsf* old = tsf_;
-        tsf_ = f;
+        oldCount = count_;
+        for (int i = 0; i < count_; i++) old[i] = sounds_[i];
+        for (int i = 0; i < n; i++) sounds_[i] = next[i];
+        count_ = n;
         busy_.clear(std::memory_order_release);
-        if (old) tsf_close(old);
-        return true;
+        // Free the instruments no longer wanted.
+        for (int i = 0; i < oldCount; i++) {
+            bool kept = false;
+            for (int j = 0; j < n; j++) if (next[j].f == old[i].f) kept = true;
+            if (!kept) tsf_close(old[i].f);
+        }
+        return ok;
     }
 
     bool open() {
@@ -149,8 +162,13 @@ public:
             ->setDataCallback(this)
             ->setErrorCallback(this);
         if (b.openStream(stream_) != oboe::Result::OK) { stream_.reset(); return false; }
-        rate_ = stream_->getSampleRate();
-        if (tsf_) tsf_set_output(tsf_, TSF_STEREO_INTERLEAVED, rate_, -6.0f);
+        if (stream_->getSampleRate() != rate_) {
+            // A device at another rate: the decoded sounds must render at it. Rarely happens.
+            while (busy_.test_and_set(std::memory_order_acquire)) std::this_thread::yield();
+            rate_ = stream_->getSampleRate();
+            for (int i = 0; i < count_; i++) tsf_set_output(sounds_[i].f, TSF_STEREO_INTERLEAVED, rate_, -6.0f);
+            busy_.clear(std::memory_order_release);
+        }
         stream_->setBufferSizeInFrames(stream_->getFramesPerBurst() * 2);
         return stream_->requestStart() == oboe::Result::OK;
     }
@@ -163,10 +181,23 @@ public:
     int rate() const { return rate_; }
     int64_t frames() const { return rendered_.load(std::memory_order_acquire); }
 
-    /** Frames between rendering a sample and hearing it, as well as Oboe can tell. */
+    /**
+     * Frames between rendering a sample and the listener hearing it. Measured from the device's
+     * own timestamps where it can, which include Bluetooth headphones' long delay; otherwise
+     * Oboe's estimate.
+     */
     int64_t latency() {
         std::lock_guard<std::mutex> lock(streamLock_);
         if (!stream_) return 0;
+        auto ts = stream_->getTimestamp(CLOCK_MONOTONIC);
+        if (ts) {
+            timespec now{};
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            int64_t nowNs = int64_t(now.tv_sec) * 1000000000LL + now.tv_nsec;
+            int64_t presented = ts.value().position + (nowNs - ts.value().timestamp) * rate_ / 1000000000LL;
+            int64_t written = stream_->getFramesWritten();
+            if (written > 0 && presented > 0 && written >= presented) return written - presented;
+        }
         auto ms = stream_->calculateLatencyMillis();
         if (ms) return int64_t(ms.value() * rate_ / 1000.0);
         return stream_->getBufferSizeInFrames();
@@ -178,14 +209,13 @@ public:
     oboe::DataCallbackResult onAudioReady(oboe::AudioStream*, void* audio, int32_t frames) override {
         auto* out = static_cast<float*>(audio);
         std::memset(out, 0, sizeof(float) * 2 * frames);
-        // Sounds being swapped (or none yet): a moment of silence, never a wait.
-        if (busy_.test_and_set(std::memory_order_acquire)) { rendered_ += frames; return oboe::DataCallbackResult::Continue; }
+        int64_t base = rendered_.load(std::memory_order_relaxed);
+        // Sounds being swapped: a moment of silence, never a wait. Time still moves on.
+        if (busy_.test_and_set(std::memory_order_acquire)) { rendered_.store(base + frames, std::memory_order_release); return oboe::DataCallbackResult::Continue; }
         struct Release { std::atomic_flag& f; ~Release() { f.clear(std::memory_order_release); } } release{busy_};
-        if (!tsf_) { rendered_ += frames; return oboe::DataCallbackResult::Continue; }
 
         while (auto* c = immediate_.peek()) { apply(*c); immediate_.pop(); }
 
-        int64_t base = rendered_.load(std::memory_order_relaxed);
         int done = 0;
         while (done < frames) {
             int until = frames;
@@ -210,33 +240,76 @@ public:
     }
 
 private:
+    /** Decodes one instrument's sounds, with all sixteen channels made (so the audio thread never allocates). */
+    tsf* decode(int program, bool drums) {
+        struct Want { int program; bool drums; } want{program, drums};
+        tsf_want_user = &want;
+        tsf_want_preset = [](int bank, int preset, void* user) -> int {
+            auto* w = static_cast<Want*>(user);
+            return w->drums ? (bank == 128 && preset == 0) : (bank == 0 && preset == w->program);
+        };
+        tsf* f = tsf_load_memory(data_, size_);
+        tsf_want_preset = nullptr;
+        tsf_want_user = nullptr;
+        if (!f) return nullptr;
+        tsf_set_max_voices(f, 128);
+        tsf_set_output(f, TSF_STEREO_INTERLEAVED, rate_, -6.0f);
+        for (int ch = 0; ch < 16; ch++) {
+            tsf_channel_set_presetnumber(f, ch, program, drums);
+            tsf_channel_set_volume(f, ch, volume_[ch]);
+            tsf_channel_set_pan(f, ch, pan_[ch]);
+        }
+        return f;
+    }
+
+    /** The instrument channel [ch] plays now, or null if its sounds aren't loaded. */
+    tsf* route(int ch) {
+        if (ch < 0 || ch >= 16) return nullptr;
+        for (int i = 0; i < count_; i++) {
+            const Sound& s = sounds_[i];
+            if (s.drums == drums_[ch] && (s.drums || s.program == preset_[ch])) return s.f;
+        }
+        return nullptr;
+    }
+
     void render(float* out, int frames) {
         if (frames <= 0) return;
-        tsf_render_float(tsf_, out, frames, 1);
+        for (int i = 0; i < count_; i++) tsf_render_float(sounds_[i].f, out, frames, 1);
         click_.mix(out, frames);
     }
 
     void apply(const Command& c) {
         switch (c.kind) {
-            case NOTE_ON: tsf_channel_note_on(tsf_, c.a, c.b, c.c); break;
-            case NOTE_OFF: tsf_channel_note_off(tsf_, c.a, c.b); break;
-            case PROGRAM:
-                if (c.a >= 0 && c.a < 16) { preset_[c.a] = c.b; drums_[c.a] = c.c > 0.5f; }
-                tsf_channel_set_presetnumber(tsf_, c.a, c.b, c.c > 0.5f);
+            case NOTE_ON: if (tsf* f = route(c.a)) tsf_channel_note_on(f, c.a, c.b, c.c); break;
+            case NOTE_OFF: if (tsf* f = route(c.a)) tsf_channel_note_off(f, c.a, c.b); break;
+            case PROGRAM: {
+                if (c.a < 0 || c.a >= 16) break;
+                bool drums = c.c > 0.5f;
+                if (preset_[c.a] == c.b && drums_[c.a] == drums) break;
+                if (tsf* old = route(c.a)) tsf_channel_note_off_all(old, c.a);
+                preset_[c.a] = c.b;
+                drums_[c.a] = drums;
+                if (tsf* f = route(c.a)) {
+                    tsf_channel_set_volume(f, c.a, volume_[c.a]);
+                    tsf_channel_set_pan(f, c.a, pan_[c.a]);
+                }
                 break;
+            }
             case VOLUME:
-                if (c.a >= 0 && c.a < 16) volume_[c.a] = c.c;
-                tsf_channel_set_volume(tsf_, c.a, c.c);
+                if (c.a < 0 || c.a >= 16) break;
+                volume_[c.a] = c.c;
+                for (int i = 0; i < count_; i++) tsf_channel_set_volume(sounds_[i].f, c.a, c.c);
                 break;
             case PAN:
-                if (c.a >= 0 && c.a < 16) pan_[c.a] = c.c;
-                tsf_channel_set_pan(tsf_, c.a, c.c);
+                if (c.a < 0 || c.a >= 16) break;
+                pan_[c.a] = c.c;
+                for (int i = 0; i < count_; i++) tsf_channel_set_pan(sounds_[i].f, c.a, c.c);
                 break;
             case CLICK: click_.start(c.c > 0.5f, rate_); break;
-            case ALL_OFF: tsf_note_off_all(tsf_); break;
+            case ALL_OFF: for (int i = 0; i < count_; i++) tsf_note_off_all(sounds_[i].f); break;
             case FLUSH:
                 timed_.clear();
-                for (int ch = 0; ch < 16; ch++) tsf_channel_sounds_off_all(tsf_, ch);
+                for (int i = 0; i < count_; i++) for (int ch = 0; ch < 16; ch++) tsf_channel_sounds_off_all(sounds_[i].f, ch);
                 click_.remaining = 0;
                 break;
             default: break;
@@ -246,10 +319,11 @@ private:
     AAsset* asset_;
     const void* data_;
     int size_;
-    tsf* tsf_ = nullptr;
+    Sound sounds_[MAX_SOUNDS];
+    int count_ = 0;
     std::atomic_flag busy_ = ATOMIC_FLAG_INIT;
     std::mutex loadLock_;
-    // Each channel's settings, carried over when the sounds are reloaded.
+    // Each channel's instrument and mix; the instrument decides which sounds it plays.
     int preset_[16];
     bool drums_[16];
     float volume_[16], pan_[16];

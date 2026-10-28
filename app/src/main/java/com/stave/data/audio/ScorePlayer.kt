@@ -12,6 +12,8 @@ import com.stave.notation.playback.Transport
 import com.stave.notation.synth.NativeSynth
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -65,6 +67,8 @@ class ScorePlayer @Inject constructor(private val bank: SoundBank) {
     private var idleClose: Job? = null
     private var users = 0
     private var onEnd: (() -> Unit)? = null
+    /** Counts play and stop requests, so a play that waited for sounds starts only if still wanted. */
+    private var requests = 0
     /** The instruments decoded now: General MIDI programs, and whether the drum kit is. */
     @Volatile private var loaded: Pair<Set<Int>, Boolean>? = null
 
@@ -101,14 +105,34 @@ class ScorePlayer @Inject constructor(private val bank: SoundBank) {
     /** Decodes exactly the instruments [sounds] use (the sounds of one score), if not already. */
     fun prepare(sounds: List<PartSound>) = scope.launch { need(sounds) }
 
-    private fun need(sounds: List<PartSound>): Boolean {
+    /** Decoding runs here, so the player thread keeps feeding notes to the audio meanwhile. */
+    private val loader = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private var loading: Deferred<Boolean>? = null
+    private var loadingWant: Pair<Set<Int>, Boolean>? = null
+
+    /**
+     * Gets the instruments of [sounds] decoded. While something plays, its instruments stay too
+     * (so it carries on); otherwise exactly these are kept and the rest freed.
+     */
+    private suspend fun need(sounds: List<PartSound>): Boolean {
         val o = ensureOpen() ?: return false
-        val want = sounds.filter { !it.percussion }.map { it.program }.toSet() to sounds.any { it.percussion }
-        if (loaded == want) return true
-        _sounds.value = Sounds.LOADING
-        val ok = o.prepare(want.first, want.second)
-        loaded = if (ok) want else null
-        _sounds.value = if (ok) Sounds.READY else Sounds.FAILED
+        var want = sounds.filter { !it.percussion }.map { it.program }.toSet() to sounds.any { it.percussion }
+        val have = loaded
+        val playing = transport?.playing == true
+        if (playing && have != null) {
+            if (have.first.containsAll(want.first) && (have.second || !want.second)) return true
+            want = (have.first + want.first) to (have.second || want.second)
+        }
+        if (have == want) return true
+        if (loadingWant == want) return loading?.await() ?: false
+        if (have == null) _sounds.value = Sounds.LOADING
+        val job = loader.async { o.prepare(want.first, want.second) }
+        loading = job
+        loadingWant = want
+        val ok = job.await()
+        if (loading === job) { loading = null; loadingWant = null }
+        if (ok) loaded = want
+        _sounds.value = if (ok || loaded != null) Sounds.READY else Sounds.FAILED
         return ok
     }
 
@@ -124,13 +148,17 @@ class ScorePlayer @Inject constructor(private val bank: SoundBank) {
     /** Plays [performance] with [options]; [ended] runs (on the player thread) when it finishes. */
     fun play(performance: Performance, options: PlayOptions, ended: () -> Unit = {}) = scope.launch {
         stopNow()
+        val request = ++requests
         idleClose?.cancel()
         if (!need(performance.sounds)) return@launch ended()
+        // Stopped, or asked to play something else, while the sounds loaded.
+        if (request != requests) return@launch
         val o = out ?: return@launch ended()
         val t = Transport(o).also { transport = it }
         onEnd = ended
         t.start(Schedule(performance, o.sampleRate, options))
         pumping = scope.launch {
+            launch { delay(500); android.util.Log.i("StavePlayer", "output delay ${o.latency() * 1000 / o.sampleRate} ms") }
             while (isActive) {
                 val going = t.pump()
                 _heard.value = t.heardTick()
@@ -141,7 +169,7 @@ class ScorePlayer @Inject constructor(private val bank: SoundBank) {
         }
     }
 
-    fun stop() = scope.launch { stopNow() }
+    fun stop() = scope.launch { requests++; stopNow() }
 
     private fun stopNow() {
         pumping?.cancel(); pumping = null
