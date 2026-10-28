@@ -12,6 +12,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
@@ -268,6 +270,44 @@ class NotationEditorTest {
         settle(vm) { it.title == "Nocturne" }
         poll { runBlocking { env.scores.getScore(vm.scoreId)!!.title } == "Nocturne" }
         assertEquals("Nocturne", vm.ready().score.info.title)
+    }
+
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Test fun `a hardware keyboard writes and edits music`() {
+        val vm = open(blank(key = KeySignature(2)))
+        click("Edit")
+        settle(vm) { it.editing }
+        fun type(keys: List<androidx.compose.ui.input.key.Key>, shift: Boolean = false, ctrl: Boolean = false) {
+            compose.onRoot().performKeyInput {
+                if (shift) keyDown(androidx.compose.ui.input.key.Key.ShiftLeft)
+                if (ctrl) keyDown(androidx.compose.ui.input.key.Key.CtrlLeft)
+                keys.forEach { pressKey(it) }
+                if (ctrl) keyUp(androidx.compose.ui.input.key.Key.CtrlLeft)
+                if (shift) keyUp(androidx.compose.ui.input.key.Key.ShiftLeft)
+            }
+            compose.waitForIdle()
+        }
+        // In D major, F is F sharp. 4 = eighths; two eighths then a quarter (5); then a chord with Shift.
+        type(listOf(androidx.compose.ui.input.key.Key.Four, androidx.compose.ui.input.key.Key.F, androidx.compose.ui.input.key.Key.G))
+        type(listOf(androidx.compose.ui.input.key.Key.Five, androidx.compose.ui.input.key.Key.A))
+        type(listOf(androidx.compose.ui.input.key.Key.D), shift = true)
+        settle(vm) { vm.names().size == 3 }
+        assertEquals(listOf("F♯", "G", "A+D"), vm.names().take(3).map { n -> n.filter { !it.isDigit() } })
+        val first = vm.ready().score.parts[0].staves[0].measures[0].voice(0).events
+        assertEquals(com.stave.notation.model.DurationType.EIGHTH, first[0].duration.type)
+        assertEquals(com.stave.notation.model.DurationType.QUARTER, first[2].duration.type)
+        // Ctrl+Z takes the chord note back off.
+        type(listOf(androidx.compose.ui.input.key.Key.Z), ctrl = true)
+        settle(vm) { vm.names()[2].count { it == '+' } == 0 }
+        // Esc to select, ← to the G, ↑ a step to A.
+        type(listOf(androidx.compose.ui.input.key.Key.Escape))
+        settle(vm) { it.editor.mode == InputMode.SELECT }
+        vm.select(first[2].id, null)
+        compose.waitForIdle()
+        type(listOf(androidx.compose.ui.input.key.Key.DirectionLeft))
+        settle(vm) { it.editor.selection?.events?.singleOrNull() == first[1].id }
+        type(listOf(androidx.compose.ui.input.key.Key.DirectionUp))
+        settle(vm) { vm.names()[1].startsWith("A") }
     }
 
     @Test fun `playback - play from the cursor with the options strip, follow it, and mix`() {

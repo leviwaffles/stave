@@ -339,6 +339,73 @@ class NotationViewModel @AssistedInject constructor(
     /** The screen is going to the background: make sure everything is on disk. */
     fun flush() = snapshotNow()
 
+    // ================================================================ hardware keyboard
+
+    /**
+     * A key on a hardware keyboard ([code] is an Android KeyEvent key code). The usual notation
+     * shortcuts: A–G notes in the key (Shift adds to the chord), 1–8 durations (5 = quarter),
+     * "." dot, 0 rest, arrows to move and repitch, + and − sharp and flat, T tie, S slur, N note
+     * input, Esc, Insert, Ctrl+Z/Y/C/X/V, Delete, and Space to play. True if the key was used.
+     */
+    fun onHardwareKey(code: Int, ctrl: Boolean, shift: Boolean): Boolean {
+        if (code == android.view.KeyEvent.KEYCODE_SPACE && !ctrl) { togglePlay(); return true }
+        val s = session ?: return false
+        if (!editing) {
+            if (code == android.view.KeyEvent.KEYCODE_E && !ctrl) { setEditing(true); return true }
+            return false
+        }
+        val noteInput = s.state.mode == InputMode.NOTE
+        val letters = mapOf(
+            android.view.KeyEvent.KEYCODE_C to com.stave.notation.model.Step.C, android.view.KeyEvent.KEYCODE_D to com.stave.notation.model.Step.D,
+            android.view.KeyEvent.KEYCODE_E to com.stave.notation.model.Step.E, android.view.KeyEvent.KEYCODE_F to com.stave.notation.model.Step.F,
+            android.view.KeyEvent.KEYCODE_G to com.stave.notation.model.Step.G, android.view.KeyEvent.KEYCODE_A to com.stave.notation.model.Step.A,
+            android.view.KeyEvent.KEYCODE_B to com.stave.notation.model.Step.B,
+        )
+        val durations = mapOf(
+            android.view.KeyEvent.KEYCODE_1 to DurationType.N64, android.view.KeyEvent.KEYCODE_2 to DurationType.N32,
+            android.view.KeyEvent.KEYCODE_3 to DurationType.N16, android.view.KeyEvent.KEYCODE_4 to DurationType.EIGHTH,
+            android.view.KeyEvent.KEYCODE_5 to DurationType.QUARTER, android.view.KeyEvent.KEYCODE_6 to DurationType.HALF,
+            android.view.KeyEvent.KEYCODE_7 to DurationType.WHOLE, android.view.KeyEvent.KEYCODE_8 to DurationType.BREVE,
+        )
+        if (ctrl) {
+            when (code) {
+                android.view.KeyEvent.KEYCODE_Z -> if (shift) redo() else undo()
+                android.view.KeyEvent.KEYCODE_Y -> redo()
+                android.view.KeyEvent.KEYCODE_C -> copy()
+                android.view.KeyEvent.KEYCODE_X -> cut()
+                android.view.KeyEvent.KEYCODE_V -> paste(false)
+                android.view.KeyEvent.KEYCODE_DPAD_UP -> octave(1)
+                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> octave(-1)
+                else -> return false
+            }
+            return true
+        }
+        letters[code]?.let { step ->
+            val pc = Math.floorMod(step.semitones + s.state.key.alterFor(step), 12)
+            if (shift && !s.state.chord) { act { it.toggleChord() }; pitch(pc); act { it.toggleChord() } } else pitch(pc)
+            return true
+        }
+        durations[code]?.let { t -> setDuration(t); return true }
+        when (code) {
+            android.view.KeyEvent.KEYCODE_PERIOD -> toggleDots(1)
+            android.view.KeyEvent.KEYCODE_0 -> rest()
+            android.view.KeyEvent.KEYCODE_PLUS, android.view.KeyEvent.KEYCODE_EQUALS, android.view.KeyEvent.KEYCODE_NUMPAD_ADD -> accidental(1)
+            android.view.KeyEvent.KEYCODE_MINUS, android.view.KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> accidental(-1)
+            android.view.KeyEvent.KEYCODE_T -> tie()
+            android.view.KeyEvent.KEYCODE_S -> slur()
+            android.view.KeyEvent.KEYCODE_N -> setMode(if (noteInput) InputMode.SELECT else InputMode.NOTE)
+            android.view.KeyEvent.KEYCODE_INSERT -> toggleEntryMode()
+            android.view.KeyEvent.KEYCODE_ESCAPE -> if (noteInput) setMode(InputMode.SELECT) else clearSelection()
+            android.view.KeyEvent.KEYCODE_FORWARD_DEL, android.view.KeyEvent.KEYCODE_DEL -> delete()
+            android.view.KeyEvent.KEYCODE_DPAD_UP -> act { it.stepPitch(1) }
+            android.view.KeyEvent.KEYCODE_DPAD_DOWN -> act { it.stepPitch(-1) }
+            android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> act { if (noteInput) it.stepCursor(1) else it.stepSelection(1, shift) }
+            android.view.KeyEvent.KEYCODE_DPAD_LEFT -> act { if (noteInput) it.stepCursor(-1) else it.stepSelection(-1, shift) }
+            else -> return false
+        }
+        return true
+    }
+
     // ================================================================ playback
 
     fun togglePlay() = if (_playback.value.playing) stopPlayback() else play()

@@ -584,6 +584,31 @@ class EditorSession(
 
     fun endDrag() { drag = null }
 
+    // ============================================================ keyboard
+
+    /** Note input: the cursor to the next (+1) or previous (−1) event in its voice. */
+    fun stepCursor(direction: Int): Effect {
+        val starts = (voiceEvents().filter { !it.second.isGrace }.map { it.first } + Timeline.total(score)).distinct().sorted()
+        val target = if (direction > 0) starts.firstOrNull { it > cursor.at } else starts.lastOrNull { it < cursor.at }
+        return target?.let { moveCursor(it) } ?: Effect.NONE
+    }
+
+    /** Select mode: the next (+1) or previous (−1) note or rest in the voice; with [extend], grows the selection instead. */
+    fun stepSelection(direction: Int, extend: Boolean = false): Effect {
+        val sel = selection ?: return Effect.NONE
+        val from = if (direction > 0) sel.events.last() else sel.events.first()
+        val next = (if (direction > 0) nextEvent(from, false) else previousEvent(from, false)) ?: return Effect.NONE
+        return if (extend) extendSelection(next) else select(next)
+    }
+
+    /** The selected note (or the one just written) up or down [steps] staff positions, in the key. */
+    fun stepPitch(steps: Int): Effect {
+        val sel = selection
+        val c = (sel?.events?.singleOrNull() ?: lastEvent)?.let { event(it) } as? Chord ?: return Effect.NONE
+        val note = sel?.note?.let { n -> c.notes.firstOrNull { it.id == n } } ?: c.notes.maxByOrNull { it.pitch.midi } ?: return Effect.NONE
+        return dragPitch(note.id, note.pitch, steps, ++batch)
+    }
+
     /**
      * Drag-to-repitch: moves [noteId] [steps] staff positions from [original] (where the drag
      * started), keeping to the key. Repeated calls during one drag make a single undo step.

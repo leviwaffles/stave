@@ -74,6 +74,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -131,7 +137,19 @@ internal fun NotationContent(ui: NotationUi, viewModel: NotationViewModel?, mess
     val editing = ready?.editing == true
     var picker by rememberSaveable { mutableStateOf<Picker?>(null) }
     LaunchedEffect(editing) { if (!editing) picker = null }
-    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding().imePadding()) {
+    // Hardware keyboard: the screen holds focus so shortcuts work; text fields still get their own typing first.
+    val keys = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(ready != null, editing, picker) { if (ready != null && picker == null) runCatching { keys.requestFocus() } }
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding().imePadding()
+            .focusRequester(keys)
+            .focusable()
+            .onKeyEvent { e ->
+                val vm = viewModel ?: return@onKeyEvent false
+                e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
+                    vm.onHardwareKey(e.nativeKeyEvent.keyCode, e.isCtrlPressed, e.isShiftPressed)
+            },
+    ) {
         val metrics = DeckMetrics.of(maxWidth.value, maxHeight.value)
         Column(Modifier.fillMaxSize()) {
             var setup by remember { mutableStateOf(false) }
