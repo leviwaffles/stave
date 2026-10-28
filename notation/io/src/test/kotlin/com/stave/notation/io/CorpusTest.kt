@@ -20,7 +20,7 @@ class CorpusTest {
         if (f.extension == "mxl") MusicXmlImport.readMxl(f.readBytes(), IdSource.counter(1))
         else MusicXmlImport.read(MusicXmlImport.decode(f.readBytes()), IdSource.counter(1))
 
-    @Test fun `every file in the suite reads, lays out, plays and round-trips`() {
+    @Test fun `every file in the suite reads, lays out, plays, round-trips, and goes through MIDI`() {
         val files = dir.listFiles()!!.filter { it.extension == "musicxml" || it.extension == "mxl" }.sortedBy { it.name }
         assertTrue(files.size > 150)
         val failures = ArrayList<String>()
@@ -37,6 +37,13 @@ class CorpusTest {
                 val again = MusicXmlImport.read(MusicXmlExport.write(score), IdSource.counter(1_000_000))
                 val diff = Fingerprint.diff(Fingerprint.of(score), Fingerprint.of(again))
                 if (diff.isNotEmpty()) failures += "${f.name}: round trip differs\n" + diff.lines().take(14).joinToString("\n") { "    $it" }
+                step.setLength(0); step.append("MIDI")
+                val midi = Midi.write(score)
+                // A score with no notes makes a MIDI file with none, which there is nothing to read back from.
+                if (Interpreter.perform(score).notes.isNotEmpty()) {
+                    val fromMidi = MidiImport.read(midi, IdSource.counter(2_000_000))
+                    StaffLayout().layout(fromMidi)
+                }
             } catch (e: Throwable) {
                 failures += "${f.name}: $step failed: ${e::class.simpleName}: ${e.message?.take(160)}\n" +
                     e.stackTrace.filter { it.className.startsWith("com.stave") }.take(4).joinToString("\n") { "      at $it" }

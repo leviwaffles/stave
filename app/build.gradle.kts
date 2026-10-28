@@ -26,23 +26,17 @@ android {
         versionName = "0.1"
     }
 
-    // Debug builds use the laptop's signing key when this PC has it, so they can
-    // update the copies already installed on the phone.
-    val laptopDebugKey = File(System.getProperty("user.home"), ".android/laptop-debug.keystore")
-    if (laptopDebugKey.exists()) {
-        signingConfigs.getByName("debug") { storeFile = laptopDebugKey }
-    }
-
-    // Release builds are signed with release.jks; its passwords live in keystore.properties.
-    // Both are gitignored, so back them up: without them the app can never be updated.
-    val keystoreFile = rootProject.file("keystore.properties")
-    if (keystoreFile.exists()) {
-        val keystore = Properties().apply { keystoreFile.inputStream().use { load(it) } }
-        signingConfigs.create("release") {
-            storeFile = rootProject.file(keystore.getProperty("storeFile"))
-            storePassword = keystore.getProperty("storePassword")
-            keyAlias = keystore.getProperty("keyAlias")
-            keyPassword = keystore.getProperty("keyPassword")
+    // Signing: every app's key lives in ~/.android/keys/ on this PC. Stave.properties there names
+    // this app's keystore and passwords. It replaces the default debug key, and release builds use
+    // it too, so debug and release builds install over each other on the phone.
+    val appKey = File(System.getProperty("user.home"), ".android/keys/Stave.properties")
+    if (appKey.exists()) {
+        val key = Properties().apply { appKey.inputStream().use { load(it) } }
+        signingConfigs.getByName("debug") {
+            storeFile = File(key.getProperty("storeFile"))
+            storePassword = key.getProperty("storePassword")
+            keyAlias = key.getProperty("keyAlias")
+            keyPassword = key.getProperty("keyPassword")
         }
     }
 
@@ -51,7 +45,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfigs.findByName("release")?.let { signingConfig = it }
+            signingConfig = signingConfigs.getByName("debug") // this app's key, see above
         }
         // Release code with the debug key and its own id: installs beside the real app to measure speed.
         create("bench") {
