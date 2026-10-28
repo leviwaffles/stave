@@ -316,7 +316,7 @@ pause for review. **No control appears before it works end to end.**
 ### Phase 7 — Interchange and library
 - MusicXML (round-trip corpus), MIDI, PDF (score/parts), PNG/SVG, WAV/M4A, full library
   integration, export-to-library.
-- **Built 2026-10-28, not yet checked on the phone.** New pure-JVM `:notation:io` with its own small
+- **Done 2026-10-28** (checked on the S20: PDF export and share, Add PDF to library, M4A in ~11 s for a 74 s piece, WAV, MIDI, importing MusicXML and MIDI through the picker, lyrics search). New pure-JVM `:notation:io` with its own small
   XML reader/writer (no parser library): MusicXML 4.0 export (.musicxml, .mxl) and import (partwise,
   timewise, .mxl). A full-feature score round-trips exactly, and all 183 files of the MIT MusicXML test
   suite (w3c-cg/musicxmlTestSuite, forked from LilyPond's; D6) import, lay out, play, round-trip and go

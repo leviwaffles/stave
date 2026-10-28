@@ -181,6 +181,14 @@ private fun ReviewPane(u: ImportUi.Review, viewModel: ImportViewModel, onEditPag
                 }
             }
 
+            // A composed score (MusicXML or MIDI) has no pages to edit: it opens in the notation editor.
+            if (u.score.sourceType == com.stave.domain.model.SourceType.COMPOSED) {
+                Text(
+                    "Written music, from a MusicXML or MIDI file: open it from the library to read, play or edit it.",
+                    style = com.stave.ui.components.SubtleText,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                )
+            } else {
             // Pages strip: tap to open the page editor.
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(plural(u.pages.size, "page"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
@@ -197,6 +205,7 @@ private fun ReviewPane(u: ImportUi.Review, viewModel: ImportViewModel, onEditPag
                         widthPx = 260,
                     )
                 }
+            }
             }
 
             // Gallery photos arrive trimmed to the music; the crop is only a setting, so it can be fixed or dropped.
