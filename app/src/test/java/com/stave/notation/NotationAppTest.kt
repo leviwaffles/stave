@@ -311,6 +311,8 @@ class NotationAppTest {
     }
 
     @Test fun `the viewer shows the score, is accessible, and says when a score is gone`() {
+        // Notes are exposed one by one while TalkBack is on.
+        org.robolectric.Shadows.shadowOf(env.context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)).setTouchExplorationEnabled(true)
         val id = runBlocking { repo.create(Samples.odeToJoy(IdSource.counter())) }
         val vm = NotationViewModel(id, env.scores, repo, com.stave.data.audio.NotePreview(), com.stave.InMemorySettingsStore(com.stave.data.settings.AppSettings(haptics = false, notePreview = false)), com.stave.data.audio.ScorePlayer(com.stave.FakeSoundBank()), com.stave.data.audio.MidiInput(env.context), com.stave.data.audio.TunerEngine())
         compose.setContent { StaveTheme(darkTheme = false) { CompositionLocalProvider(LocalHapticsEnabled provides false) { NotationScreen(vm, onBack = {}) } } }

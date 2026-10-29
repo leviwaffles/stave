@@ -5,6 +5,7 @@ import com.stave.notation.model.Score
 import com.stave.notation.model.ScoreStyle
 import com.stave.notation.model.Staff
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
@@ -42,14 +43,31 @@ class PageLayout(private val engraver: StaffLayout) {
     fun layout(score: Score, part: Part? = null): PagedScore {
         val staves = part?.staves ?: score.allStaves.map { it.second }
         val own = part?.let { score.partLayouts[it.id.value.toString()] }
-        val style = own?.style ?: score.style
+        val chosen = own?.style ?: score.style
         val breaks = Breaks(
             system = { m -> if (part != null) m in (own?.systemBreaks ?: emptySet()) else score.measures[m].systemBreak },
             page = { m -> if (part != null) m in (own?.pageBreaks ?: emptySet()) else score.measures[m].pageBreak },
         )
-        val width = style.pageWidth - 2 * style.margin
-        val lines = breakLines(score, staves, width, breaks, style.justifyLast)
-        val systems = lines.map { line -> justify(score, staves, line, width) }
+        fun systemsFor(style: ScoreStyle): List<SystemLayout> {
+            val width = style.pageWidth - 2 * style.margin
+            return breakLines(score, staves, width, breaks, style.justifyLast).map { line -> justify(score, staves, line, width) }
+        }
+        // Start from the size that fitted last time, so an edit lays the lines out once, not twice.
+        val fitKey = chosen to staves.map { it.id }
+        var style = engraver.fittedStyles[fitKey] ?: chosen
+        var systems = systemsFor(style)
+        // A system taller than the page (a big orchestra) would run off it: shrink the staff size
+        // until the tallest fits, as engravers do. The score keeps its chosen size.
+        val tallest = systems.maxOfOrNull { it.bottom - it.top } ?: 0.0
+        // Room on page 1, under the title (heights in spaces barely change with the staff size).
+        fun room(st: ScoreStyle) = st.pageHeight - st.margin - 2.5 - titleFrame(score, st, part?.name).second - 1.0
+        if (tallest > room(style)) {
+            var mm = floor(style.staffSpaceMm * 20) / 20
+            while (mm > 0.8 && tallest > room(style.copy(staffSpaceMm = mm))) mm -= 0.05
+            style = style.copy(staffSpaceMm = mm.coerceAtLeast(0.8))
+            systems = systemsFor(style)
+        }
+        engraver.fittedStyles[fitKey] = style
         return paginate(score, systems, style, breaks, part?.name)
     }
 
@@ -116,18 +134,19 @@ class PageLayout(private val engraver: StaffLayout) {
 
     /** Lays out one line, nudging the stretch so the system ends exactly at the right margin. */
     private fun justify(score: Score, staves: List<Staff>, line: Line, width: Double): SystemLayout {
+        // Find the stretch by measuring (cheap), then draw the line once at the stretch chosen.
         var stretch = line.stretch
-        var system = engraver.layout(score, staves, line.from, line.to, stretch)
-        if (stretch == 1.0 && system.width < width) return system // a ragged last line
-        repeat(2) {
-            val error = width - system.width
-            if (abs(error) < 0.15) return system
-            val flex = (engraver.layout(score, staves, line.from, line.to, stretch + 0.5).width - system.width) / 0.5
-            if (flex <= 0.01) return system
+        var w = engraver.width(score, staves, line.from, line.to, stretch)
+        val ragged = stretch == 1.0 && w < width
+        if (!ragged) for (attempt in 0 until 2) {
+            val error = width - w
+            if (abs(error) < 0.15) break
+            val flex = (engraver.width(score, staves, line.from, line.to, stretch + 0.5) - w) / 0.5
+            if (flex <= 0.01) break
             stretch = max(0.5, stretch + error / flex)
-            system = engraver.layout(score, staves, line.from, line.to, stretch)
+            w = engraver.width(score, staves, line.from, line.to, stretch)
         }
-        return system
+        return engraver.layout(score, staves, line.from, line.to, stretch)
     }
 
     // ---------------------------------------------------------------- pages

@@ -140,7 +140,7 @@ class NotationEditorTest {
         settle(vm) { it.score.parts[0].staves[0].measures[0].voice(0).events.count { e -> e is Chord } == 4 }
         assertEquals(listOf("C5", "D5", "E5", "F5"), vm.names())
         // Four eighths in the first half of a 4/4 bar beam together.
-        assertEquals(1, vm.ready().layout.items.count { it is PolygonItem })
+        assertEquals(1, vm.ready().layout!!.items.count { it is PolygonItem })
         click("Undo Enter note")
         settle(vm) { it.editor.canRedo }
         assertEquals(3, vm.names().size)
@@ -411,7 +411,7 @@ class NotationEditorTest {
         val vm = open(Scores.forInstruments(IdSource.counter(), ScoreInfo("Quartet", composer = "Me"), listOf("violin", "violin", "viola", "cello"), measures = 8))
         click("Edit")
         settle(vm) { it.editing }
-        assertEquals(4, vm.ready().layout.staves.size)
+        assertEquals(4, vm.ready().layout!!.staves.size)
         // Write on the viola staff by touching it (the view model call a touch makes).
         val viola = vm.ready().score.parts[2].staves[0].id
         vm.enterAt(viola, Fraction.ZERO, 4)

@@ -5,7 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
-import android.util.LruCache
 import androidx.core.content.res.ResourcesCompat
 import com.stave.R
 import com.stave.notation.engrave.CurveItem
@@ -18,14 +17,13 @@ import com.stave.notation.engrave.SystemLayout
 import com.stave.notation.engrave.TextFace
 import com.stave.notation.engrave.TextItem
 import com.stave.notation.engrave.Tint
-import com.stave.notation.engrave.smufl.Glyph
 import com.stave.notation.model.ElementId
 import kotlin.math.roundToInt
 
 /**
  * Paints an engraved system onto an Android canvas: used by the on-screen score (through
- * Compose's native canvas) and for library thumbnails. Glyph outlines come from Bravura and are
- * cached per glyph and size, so a scroll redraws paths rather than re-shaping text.
+ * Compose's native canvas) and for library thumbnails. Music symbols are drawn as text in
+ * Bravura, so the GPU can keep them in its glyph cache.
  */
 class SystemPainter(context: Context) {
     private companion object {
@@ -38,25 +36,11 @@ class SystemPainter(context: Context) {
     private val textBold: Typeface = ResourcesCompat.getFont(context, R.font.ibmplexmono_semibold) ?: Typeface.MONOSPACE
     private val textItalic: Typeface = ResourcesCompat.getFont(context, R.font.ibmplexmono_italic) ?: Typeface.MONOSPACE
 
-    private val shaper = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = music }
+    private val glyphs = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply { typeface = music }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.BUTT }
     private val words = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shape = Path()
-
-    /** Glyph outlines keyed by codepoint and size (in tenths of a pixel). */
-    private val paths = object : LruCache<Long, Path>(600) {}
-
-    private fun path(glyph: Glyph, emPx: Float): Path {
-        val key = glyph.codepoint.toLong() shl 32 or (emPx * 10).roundToInt().toLong()
-        paths.get(key)?.let { return it }
-        shaper.textSize = emPx
-        val p = Path()
-        val s = glyph.text
-        shaper.getTextPath(s, 0, s.length, 0f, 0f, p)
-        paths.put(key, p)
-        return p
-    }
 
     /**
      * Draws [layout] with its staff top-left at ([originX], [originY]) pixels and [space] pixels
@@ -126,11 +110,12 @@ class SystemPainter(context: Context) {
             when (item) {
                 is GlyphItem -> {
                     if (item.x < left || item.x > right) continue
-                    fill.color = color
-                    canvas.save()
-                    canvas.translate(originX + (item.x * space).toFloat(), originY + (item.y * space).toFloat())
-                    canvas.drawPath(path(item.glyph, (em * item.size).toFloat()), fill)
-                    canvas.restore()
+                    // As text: the GPU keeps glyphs in its atlas, where thousands of paths a frame
+                    // (a page of an orchestral score) were too slow to issue.
+                    glyphs.color = color
+                    glyphs.textSize = (em * item.size).toFloat()
+                    val s = item.glyph.text
+                    canvas.drawText(s, 0, s.length, originX + (item.x * space).toFloat(), originY + (item.y * space).toFloat(), glyphs)
                 }
                 is LineItem -> {
                     if (maxOf(item.x1, item.x2) < left || minOf(item.x1, item.x2) > right) continue

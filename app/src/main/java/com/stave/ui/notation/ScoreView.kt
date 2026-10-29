@@ -14,7 +14,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SnapshotMutationPolicy
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -24,6 +29,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.platform.LocalGraphicsContext
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -54,6 +66,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.verticalScrollAxisRange
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.stave.notation.engrave.HitTarget
 import com.stave.notation.engrave.Page
 import com.stave.notation.engrave.PagedScore
 import com.stave.notation.engrave.SystemLayout
@@ -170,6 +183,9 @@ fun ScoreView(
 ) {
     val context = LocalContext.current
     val painter = remember(context) { SystemPainter(context) }
+    val graphics = LocalGraphicsContext.current
+    val pageNodes = remember(painter, graphics) { PageNodes(painter, graphics) }
+    DisposableEffect(pageNodes) { onDispose { pageNodes.release() } }
     val density = LocalDensity.current
     val base = with(density) { BaseSpace.toPx() }
     val margin = with(density) { 16.dp.toPx() }
@@ -416,7 +432,7 @@ fun ScoreView(
                 val w = (p.page.width * space).toFloat(); val h = (p.page.height * space).toFloat()
                 drawRect(Color.Black.copy(alpha = 0.10f), Offset(left + 2, top + 3), Size(w, h))
                 drawRect(paper, Offset(left, top), Size(w, h))
-                drawIntoCanvas { c -> painter.paintItems(c.nativeCanvas, p.page.items, left, top, space, ink.toArgb()) }
+                with(pageNodes) { draw(p.page, left, top, space, PageLook(ink.toArgb(), paper.toArgb(), highlighted, accent.toArgb())) }
             }
             if (cursorLine != null) {
                 val (line, cx0) = cursorLine
@@ -428,7 +444,8 @@ fun ScoreView(
                 drawRoundRect(color.copy(alpha = 0.22f), topLeft = Offset(cx - space * 1.0f, top - space * 1.6f), size = Size(space * 2.0f, space * 7.2f), cornerRadius = CornerRadius(space * 0.5f))
                 drawRect(color, Offset(cx - space * 0.08f, top - space * 1.6f), Size(space * 0.16f, space * 0.7f))
             }
-            scene.lines.forEach { line ->
+            // Continuous view: the line, drawn afresh each frame (only what is in view). Pages drew their own.
+            if (!paged) scene.lines.forEach { line ->
                 if (line.y + line.layout.bottom < visTop || line.y + line.layout.top > visBottom) return@forEach
                 val ox = originX + (line.x * space).toFloat(); val oy = originY + (line.y * space).toFloat()
                 drawIntoCanvas { c ->
@@ -449,32 +466,13 @@ fun ScoreView(
             }
         }
 
-        // TalkBack: one node per note or rest in view, in reading order; while editing, selectable.
-        scene.lines.forEach { line ->
-            val ox = originX + (line.x * space).toFloat(); val oy = originY + (line.y * space).toFloat()
-            line.layout.hits.forEach { h ->
-                val left = ox + (h.box.left * space).toFloat()
-                val right = ox + (h.box.right * space).toFloat()
-                val top = oy + (h.box.top * space).toFloat()
-                val bottom = oy + (h.box.bottom * space).toFloat()
-                if (right < 0 || left > viewW || bottom < 0 || top > viewH) return@forEach
-                with(density) {
-                    Box(
-                        Modifier
-                            .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
-                            .size((right - left).toDp(), (bottom - top).toDp())
-                            .semantics {
-                                contentDescription = h.description
-                                val e = editing
-                                if (e != null) {
-                                    selected = h.id in highlighted
-                                    onClick(label = "Select") { e.onSelect(h.id, 4); true }
-                                }
-                            },
-                    )
-                }
-            }
-        }
+        // TalkBack: one node per note or rest in view. Kept apart so a scroll frame only moves them.
+        // (When the content is smaller than the view the scroll is 0, so origin = base - scroll.)
+        val baseX = originX + scrollX
+        val baseY = originY + scrollY
+        // Only with TalkBack (or another touch-exploration service) on: a page of an orchestral
+        // score holds over a thousand notes, too many nodes to keep up to date while scrolling.
+        if (rememberExploringByTouch()) AccessibleNotes(scene, { baseX - scrollX }, { baseY - scrollY }, space, viewW, viewH, editing, highlighted)
     }
 }
 
@@ -570,4 +568,120 @@ private fun DrawScope.loupe(p: Placing, painter: SystemPainter, space: Float, pa
         ghost(p, ox, oy, big, accent)
     }
     drawRoundRect(accent, Offset(left, top), Size(w, h), CornerRadius(8.dp.toPx()), style = Stroke(2.dp.toPx()))
+}
+
+private class NoteNode(val hit: HitTarget, val x: Double, val y: Double)
+
+/**
+ * One TalkBack node per note or rest in view, in reading order; while editing, selectable. Which
+ * notes are in view is worked out apart from drawing, so a scroll frame rebuilds nothing unless a
+ * note comes into or goes out of view; the nodes themselves are moved in the layout pass.
+ */
+@Composable
+private fun AccessibleNotes(
+    scene: ScoreScene,
+    originX: () -> Float,
+    originY: () -> Float,
+    space: Float,
+    viewW: Float,
+    viewH: Float,
+    editing: ScoreEditing?,
+    highlighted: Set<ElementId>,
+) {
+    val density = LocalDensity.current
+    val nodes by remember(scene, space, viewW, viewH) {
+        derivedStateOf(NodesInView) {
+            val left = (-originX() / space).toDouble(); val right = left + viewW / space
+            val top = (-originY() / space).toDouble(); val bottom = top + viewH / space
+            buildList {
+                scene.lines.forEach { line ->
+                    if (line.x + line.layout.width < left || line.x > right) return@forEach
+                    if (line.y + line.layout.bottom < top || line.y + line.layout.top > bottom) return@forEach
+                    line.layout.hits.forEach { h ->
+                        if (line.x + h.box.right < left || line.x + h.box.left > right) return@forEach
+                        if (line.y + h.box.bottom < top || line.y + h.box.top > bottom) return@forEach
+                        add(NoteNode(h, line.x + h.box.left, line.y + h.box.top))
+                    }
+                }
+            }
+        }
+    }
+    nodes.forEach { n ->
+        val h = n.hit
+        key(h.id) {
+            with(density) {
+                Box(
+                    Modifier
+                        .offset { IntOffset((originX() + n.x * space).roundToInt(), (originY() + n.y * space).roundToInt()) }
+                        .size(((h.box.right - h.box.left) * space).toFloat().toDp(), ((h.box.bottom - h.box.top) * space).toFloat().toDp())
+                        .semantics {
+                            contentDescription = h.description
+                            val e = editing
+                            if (e != null) {
+                                selected = h.id in highlighted
+                                onClick(label = "Select") { e.onSelect(h.id, 4); true }
+                            }
+                        },
+                )
+            }
+        }
+    }
+}
+
+/** The same notes in view, whatever the scroll: compared by which hit targets they are. */
+private object NodesInView : SnapshotMutationPolicy<List<NoteNode>> {
+    override fun equivalent(a: List<NoteNode>, b: List<NoteNode>) =
+        a.size == b.size && a.indices.all { a[it].hit === b[it].hit }
+}
+
+/** Whether a screen reader that explores by touch (TalkBack) is on; follows it being switched. */
+@Composable
+private fun rememberExploringByTouch(): Boolean {
+    val context = LocalContext.current
+    val manager = remember(context) { context.getSystemService(AccessibilityManager::class.java) }
+    var on by remember(manager) { mutableStateOf(manager?.isTouchExplorationEnabled == true) }
+    DisposableEffect(manager) {
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { on = it }
+        manager?.addTouchExplorationStateChangeListener(listener)
+        onDispose { manager?.removeTouchExplorationStateChangeListener(listener) }
+    }
+    return on
+}
+
+/** How a page is coloured: when any of it changes, the page is recorded again. */
+private data class PageLook(val ink: Int, val paper: Int, val highlighted: Set<ElementId>, val accent: Int)
+
+/**
+ * Page view's pages, each recorded once into a graphics layer, so a scroll frame only moves them:
+ * re-issuing a full page of an orchestral score every frame was too slow. Zooming replays the
+ * recording scaled, and records afresh once the scale has moved well away from it.
+ */
+private class PageNodes(private val painter: SystemPainter, private val graphics: GraphicsContext) {
+    private class Entry(val page: Page, val look: PageLook, val space: Float, val layer: GraphicsLayer)
+
+    private val entries = object : LinkedHashMap<Int, Entry>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Entry>): Boolean {
+            if (size <= 8) return false
+            graphics.releaseGraphicsLayer(eldest.value.layer)
+            return true
+        }
+    }
+
+    fun DrawScope.draw(page: Page, left: Float, top: Float, space: Float, look: PageLook) {
+        var e = entries[page.index]
+        val ratio = e?.let { space / it.space } ?: 1f
+        if (e == null || e.page !== page || e.look != look || ratio < 0.7f || ratio > 1.4f) {
+            val layer = e?.layer ?: graphics.createGraphicsLayer()
+            val size = IntSize((page.width * space).toInt() + 1, (page.height * space).toInt() + 1)
+            layer.record(this, layoutDirection, size) {
+                drawIntoCanvas { c -> painter.paintPage(c.nativeCanvas, page, 0f, 0f, space, look.ink, look.paper, look.highlighted, look.accent) }
+            }
+            e = Entry(page, look, space, layer)
+            entries[page.index] = e
+        }
+        val s = space / e.space
+        translate(left, top) { scale(s, s, pivot = Offset.Zero) { drawLayer(e.layer) } }
+    }
+
+    fun release() { entries.values.forEach { graphics.releaseGraphicsLayer(it.layer) }; entries.clear() }
 }

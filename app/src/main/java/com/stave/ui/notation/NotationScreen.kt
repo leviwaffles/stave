@@ -264,7 +264,7 @@ private fun EditableScore(s: NotationUi.Ready, vm: NotationViewModel?, paper: Co
             onDragEnd = { vm.endDrag() },
         )
     } else null
-    val scene = remember(s.layout, s.pages) { s.pages?.let { ScoreScene.pages(it) } ?: ScoreScene.continuous(s.layout) }
+    val scene = remember(s.layout, s.pages) { s.pages?.let { ScoreScene.pages(it) } ?: ScoreScene.continuous(s.layout!!) }
     val playhead = vm?.playhead?.collectAsStateWithLifecycle()?.value
     val playStarts = remember(s.score) { Timeline.starts(s.score) }
     // Page view: white pages on a darker desk. Continuous view: the music straight on the paper colour.

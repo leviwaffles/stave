@@ -72,7 +72,8 @@ sealed interface NotationUi {
     data class Ready(
         val title: String,
         val score: Score,
-        val layout: SystemLayout,
+        /** The continuous line; null in page view, which has [pages] instead (laying out both cost too much memory on big scores). */
+        val layout: SystemLayout?,
         val editor: EditorState,
         /** Edit shows the Input Deck; Read is the score alone. */
         val editing: Boolean,
@@ -160,7 +161,7 @@ class NotationViewModel @AssistedInject constructor(
     private var pageView = false
     private var partView: ElementId? = null
     private var layoutJob: Job? = null
-    private class LaidOut(val score: Score, val layout: SystemLayout, val pages: PagedScore?, val part: ElementId?)
+    private class LaidOut(val score: Score, val layout: SystemLayout?, val pages: PagedScore?, val part: ElementId?)
     private var laidOut: LaidOut? = null
 
     init {
@@ -750,10 +751,10 @@ class NotationViewModel @AssistedInject constructor(
             val eng = engraver
             val (layout, paged) = withContext(Dispatchers.Default) {
                 val t = SystemClock.uptimeMillis()
-                val l = eng.layout(score)
                 // A part on its own is always shown on pages, with its own breaks and style.
                 val shownPart = part?.let { id -> score.parts.firstOrNull { it.id == id } }
                 val p = if (pages || shownPart != null) PageLayout(eng).layout(score, shownPart) else null
+                val l = if (p == null) eng.layout(score) else null
                 layoutMs = SystemClock.uptimeMillis() - t
                 l to p
             }

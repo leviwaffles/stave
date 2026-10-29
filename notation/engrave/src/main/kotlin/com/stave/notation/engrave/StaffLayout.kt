@@ -105,9 +105,12 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         val spanners: List<Spanner>, val markings: List<Marking>, val hasNext: Boolean, val concert: Boolean,
     )
 
-    private val systems = object : LinkedHashMap<SystemKey, SystemLayout>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SystemKey, SystemLayout>?) = size > 300
-    }
+    // Caches are limited by how much they hold, not how many entries: a line of an orchestral score
+    // is many times a solo line, and counting entries let page view of a big score run out of memory.
+    /** Page view: the staff size each page style was shrunk to so its systems fit (see [PageLayout]). */
+    internal val fittedStyles = java.util.concurrent.ConcurrentHashMap<Pair<com.stave.notation.model.ScoreStyle, List<ElementId>>, com.stave.notation.model.ScoreStyle>()
+
+    private val systems = BudgetCache<SystemKey, SystemLayout>(LINE_ITEM_BUDGET) { it.items.size + it.hits.size }
 
     /** A staff in a system being laid out: its part, place in the part, and its own drawing. */
     private class StaffCtx(val score: Score, val staff: Staff, val part: Part, val index: Int, val inPart: Int) {
@@ -124,7 +127,14 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
     /** Draws something on every staff at [x] and returns the furthest any of them reached. */
     private inline fun aligned(ctxs: List<StaffCtx>, x: Double, draw: (StaffCtx) -> Double): Double = ctxs.maxOf { draw(it) }.let { max(it, x) }
 
-    private fun layoutSystem(score: Score, staves: List<Staff>, from: Int, to: Int, stretch: Double): SystemLayout {
+    /**
+     * How wide the line from bar [from] to [to] is at [stretch], without drawing it: for justifying
+     * page view's lines, which tries a few stretches before laying out the one it keeps.
+     */
+    fun width(score: Score, staves: List<Staff> = score.allStaves.map { it.second }, from: Int, to: Int, stretch: Double): Double =
+        layoutSystem(score, staves, from, to, stretch, measureOnly = true).width
+
+    private fun layoutSystem(score: Score, staves: List<Staff>, from: Int, to: Int, stretch: Double, measureOnly: Boolean = false): SystemLayout {
         val ctxs = contexts(score, staves)
         var x = 0.6
         x = aligned(ctxs, x) { c -> drawClef(c.out, c.clef(from), 0.6) } + 1.0
@@ -148,7 +158,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
             if (info.startRepeat) { val rx = x; x = aligned(ctxs, x) { c -> drawStartRepeat(c.out, rx + if (m == from) 0.6 else 0.0) } - 0.6 }
             if (m > from && info.tempo != null) ctxs[0].out.tempos += info.tempo!! to (x + style.barStart)
             val contentLeft = x
-            x = placeBar(score, ctxs, m, x, stretch)
+            x = if (measureOnly) x + barWidth(score, ctxs, m, stretch) else placeBar(score, ctxs, m, x, stretch)
             // At the end of a line, a clef changing in the next bar is announced before the bar line.
             if (m == to && m + 1 < score.measureCount && ctxs.any { it.clef(m + 1) != it.clef(m) }) {
                 val cx = x
@@ -167,6 +177,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
             if (next.time != null) { val tx = x; x = aligned(ctxs, x) { c -> drawTime(c.out, next.time!!, tx + 0.8) } }
         }
         val width = x + 0.2
+        if (measureOnly) return SystemLayout(emptyList(), emptyList(), emptyList(), width + if (ctxs.size == 1 && ctxs[0].part.tab == null) 0.0 else nameIndent(staffNames(ctxs.map { it.part }.distinctBy { it.id }, from)), top = 0.0, bottom = 0.0)
         val t = EngravingDefaults.staffLineThickness
         val built = ctxs.map { c ->
             drawTiesAndSlurs(c.out, score, from..to, spans)
@@ -217,11 +228,10 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
             }
             // Names and the brace/bracket area at the left.
             // Names only when several parts share the system; a part on its own carries its name at the top.
-            val nameSize = 1.7
+            val nameSize = NAME_SIZE
             val partsShown = ctxs.map { it.part }.distinctBy { it.id }
-            val names = partsShown.associate { p -> p.id to (if (partsShown.size == 1) "" else if (from == 0) p.name else p.abbreviation.ifBlank { p.name }) }
-            val longest = names.values.maxOfOrNull { it.length } ?: 0
-            val indent = (if (longest > 0) longest * nameSize * 0.6 + 1.2 else 0.0) + 2.4
+            val names = staffNames(partsShown, from)
+            val indent = nameIndent(names)
             val items = ArrayList<Drawable>()
             val hits = ArrayList<HitTarget>()
             val tints = HashMap<ElementId, Tint>()
@@ -392,8 +402,8 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
             if (m > 0 && info.time != null) x = drawTime(scratch, info.time!!, x + 0.8)
             if (info.startRepeat) x = drawStartRepeat(scratch, x) - 0.6
             lead[m] = x
-            val one = barBlock(score, ctxs, m, 1.0).width
-            val two = barBlock(score, ctxs, m, 2.0).width
+            val one = barWidth(score, ctxs, m, 1.0)
+            val two = barWidth(score, ctxs, m, 2.0)
             val bar = drawBarline(scratch, info.endBarline, 0.0)
             natural[m] = x + one + bar
             flex[m] = max(0.5, two - one)
@@ -446,15 +456,25 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         val stretch: Double,
     )
 
-    private val blocks = object : LinkedHashMap<MeasureKey, MeasureBlock>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MeasureKey, MeasureBlock>?) = size > 4_000
+    private val blocks = BudgetCache<MeasureKey, MeasureBlock>(STAFF_BAR_BUDGET) { it.staves.size }
+
+    private fun measureKey(score: Score, ctxs: List<StaffCtx>, m: Int, stretch: Double) = MeasureKey(
+        m, ctxs.map { it.staff.measures[m] }, score.lengthOf(m), score.timeAt(m), ctxs.map { it.clef(m) }, ctxs.map { it.key(m) },
+        ctxs.map { it.part.copy(staves = emptyList()) }, stretch,
+    )
+
+    /** Bar widths alone, for line breaking and justifying, so trying stretches doesn't fill [blocks]. */
+    private val widths = BudgetCache<MeasureKey, Double>(WIDTH_BUDGET) { 1 }
+
+    private fun barWidth(score: Score, ctxs: List<StaffCtx>, m: Int, stretch: Double): Double {
+        val key = measureKey(score, ctxs, m, stretch)
+        synchronized(blocks) { blocks[key] }?.let { return it.width }
+        synchronized(widths) { widths[key] }?.let { return it }
+        return barBlock(score, ctxs, m, stretch, keep = false).width.also { synchronized(widths) { widths[key] = it } }
     }
 
-    private fun barBlock(score: Score, ctxs: List<StaffCtx>, m: Int, stretch: Double): MeasureBlock {
-        val key = MeasureKey(
-            m, ctxs.map { it.staff.measures[m] }, score.lengthOf(m), score.timeAt(m), ctxs.map { it.clef(m) }, ctxs.map { it.key(m) },
-            ctxs.map { it.part.copy(staves = emptyList()) }, stretch,
-        )
+    private fun barBlock(score: Score, ctxs: List<StaffCtx>, m: Int, stretch: Double, keep: Boolean = true): MeasureBlock {
+        val key = measureKey(score, ctxs, m, stretch)
         synchronized(blocks) { blocks[key] }?.let { return it }
         val outs = ctxs.map { Builder() }
         val preps = ctxs.mapIndexed { i, c -> prepareBar(score, c, m) }
@@ -463,7 +483,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         val block = MeasureBlock(width, columns, outs.map { b ->
             StaffBlock(b.items.toList(), b.hits.toList(), b.chordGeoms.values.toList(), HashMap(b.eventX), HashMap(b.eventRight), HashMap(b.markExtents), HashMap(b.tints), HashMap(b.crossStaff))
         })
-        synchronized(blocks) { blocks[key] = block }
+        if (keep) synchronized(blocks) { blocks[key] = block }
         return block
     }
 
@@ -1516,4 +1536,47 @@ object Tabs {
         }
         return out
     }
+}
+
+/** About 50 MB of laid-out lines (drawing items and tap targets): every line of a big orchestral score in page view. */
+private const val LINE_ITEM_BUDGET = 150_000L
+/** About 40 MB of laid-out bars, counted one per staff: every bar of a 200-bar orchestral score, with room to spare. */
+private const val STAFF_BAR_BUDGET = 6_000L
+/** Bar widths at the stretches line breaking tries. */
+private const val WIDTH_BUDGET = 4_000L
+
+/** A least-recently-used cache that evicts by total [weight] rather than entry count. */
+internal class BudgetCache<K, V>(private val budget: Long, private val weight: (V) -> Int) {
+    private val map = LinkedHashMap<K, V>(64, 0.75f, true)
+    private var total = 0L
+
+    operator fun get(key: K): V? = map[key]
+
+    operator fun set(key: K, value: V) {
+        map.put(key, value)?.let { total -= weight(it) }
+        total += weight(value)
+        val it = map.entries.iterator()
+        // Keep at least the newest entry, whatever it weighs.
+        while (total > budget && map.size > 1 && it.hasNext()) {
+            val e = it.next()
+            if (e.key == key) continue
+            total -= weight(e.value)
+            it.remove()
+        }
+    }
+
+    fun clear() { map.clear(); total = 0 }
+}
+
+private const val NAME_SIZE = 1.7
+
+/** The name shown at the start of a line for each part: none for a part on its own, short after the first line. */
+private fun staffNames(partsShown: List<Part>, from: Int): Map<ElementId, String> {
+    return partsShown.associate { p -> p.id to (if (partsShown.size == 1) "" else if (from == 0) p.name else p.abbreviation.ifBlank { p.name }) }
+}
+
+/** Room at the start of a line for the names and the brace or bracket. */
+private fun nameIndent(names: Map<ElementId, String>): Double {
+    val longest = names.values.maxOfOrNull { it.length } ?: 0
+    return (if (longest > 0) longest * NAME_SIZE * 0.6 + 1.2 else 0.0) + 2.4
 }

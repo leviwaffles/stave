@@ -9,6 +9,7 @@ import com.stave.notation.model.Pitch
 import com.stave.notation.model.Score
 import com.stave.notation.model.ScoreInfo
 import com.stave.notation.model.Scores
+import com.stave.notation.model.forInstruments
 import com.stave.notation.model.SetMeasureInfo
 import com.stave.notation.model.SetVoice
 import com.stave.notation.model.Step
@@ -78,6 +79,31 @@ class PageLayoutTest {
         // Title on page 1, page numbers from page 2.
         assertTrue(paged.pages[0].items.filterIsInstance<TextItem>().any { it.text == "Etude" })
         assertTrue(paged.pages[1].items.filterIsInstance<TextItem>().any { it.text == "2" })
+    }
+
+    @Test fun `an orchestral score too tall for the page at its staff size is shrunk to fit`() {
+        val orch = com.stave.notation.model.Templates.all.first { it.id == "orchestra" }.instruments
+        val s = com.stave.notation.model.Scores.forInstruments(ids, ScoreInfo("Big"), orch, measures = 12)
+        val paged = PageLayout(engraver).layout(s)
+        assertTrue("smaller staves", paged.style.staffSpaceMm < s.style.staffSpaceMm)
+        assertEquals("the score keeps its size", 1.75, s.style.staffSpaceMm, 0.0)
+        val st = paged.style
+        paged.pages.forEach { p ->
+            p.systems.forEach { sys -> assertTrue("above the bottom margin", sys.y + sys.layout.bottom <= st.pageHeight - st.margin) }
+            p.systems.zipWithNext { a, b -> assertTrue("no overlap", a.y + a.layout.bottom < b.y + b.layout.top) }
+        }
+        // A solo piece keeps the chosen size.
+        assertEquals(s.style.staffSpaceMm, PageLayout(engraver).layout(piece(8)).style.staffSpaceMm, 0.0)
+    }
+
+    @Test fun `measuring a line gives the width laying it out does`() {
+        val orch = com.stave.notation.model.Templates.all.first { it.id == "orchestra" }.instruments
+        val big = Scores.forInstruments(ids, ScoreInfo("Big"), orch, measures = 8)
+        listOf(piece(8), big).forEach { s ->
+            for ((from, to) in listOf(0 to 3, 2 to 7)) for (stretch in listOf(0.8, 1.0, 1.7)) {
+                assertEquals(engraver.layout(s, from = from, to = to, stretch = stretch).width, engraver.width(s, from = from, to = to, stretch = stretch), 1e-9)
+            }
+        }
     }
 
     @Test fun `a tie across a line break is drawn in both lines`() {
