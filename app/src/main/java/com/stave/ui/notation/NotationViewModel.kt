@@ -114,6 +114,7 @@ class NotationViewModel @AssistedInject constructor(
     private val settings: SettingsStore,
     private val player: ScorePlayer,
     val midi: com.stave.data.audio.MidiInput,
+    private val tuner: com.stave.data.audio.TunerEngine,
 ) : ViewModel(), EditListener, DeckActions {
     @AssistedFactory
     interface Factory { fun create(scoreId: Long): NotationViewModel }
@@ -174,6 +175,8 @@ class NotationViewModel @AssistedInject constructor(
         viewModelScope.launch {
             player.heard.collect { tick ->
                 val perf = performance
+                heardTick = tick
+                heardNanos = System.nanoTime()
                 _playhead.value = if (tick == null || perf == null) null else perf.positionAt(tick)?.let { (m, off) -> playStarts.getOrNull(m)?.plus(off) }
             }
         }
@@ -233,7 +236,7 @@ class NotationViewModel @AssistedInject constructor(
     override fun toggleChord() = act { it.toggleChord() }
     override fun toggleGrace(type: GraceType) = act { it.toggleGrace(type) }
     override fun pitch(pitchClass: Int) = act { it.pitch(pitchClass) }
-    override fun rest() = act { it.rest() }
+    override fun rest() { act { it.rest() }; session?.let { s -> if (s.state.mode == InputMode.NOTE) say(com.stave.notation.model.Duration(s.state.duration, s.state.dots).spoken.removeSuffix(" note") + " rest") } }
     override fun octave(direction: Int) = act { it.octave(direction) }
     override fun respell() = act { it.respell() }
     override fun accidental(alter: Int) = act { it.accidental(alter) }
@@ -336,6 +339,7 @@ class NotationViewModel @AssistedInject constructor(
 
     /** Notes in the instrument's own sound once the sounds are loaded; the simple tone until then. */
     private fun sound(midis: List<Int>) {
+        if (listening != null) return // the microphone would hear it
         val s = session
         val score = s?.score
         val part = score?.let { sc -> sc.partOf(s.state.cursor.staff)?.let { p -> sc.parts.indexOf(p) } }
@@ -366,6 +370,44 @@ class NotationViewModel @AssistedInject constructor(
         actSilently { it.midiNote(k.key, chord) }
     }
 
+    // ---------------------------------------------------------------- microphone
+
+    private val _hearing = MutableStateFlow<String?>(null)
+    /** While listening: the note being heard now ("A4"), or "" for silence; null when not listening. */
+    val hearing: StateFlow<String?> = _hearing.asStateFlow()
+    private var listening: Job? = null
+
+    /**
+     * Microphone entry: each note sung or played (held steady for a moment) is written at the
+     * cursor in the chosen value. Note preview is off meanwhile, or the microphone would hear it.
+     */
+    fun setListening(on: Boolean) {
+        listening?.cancel()
+        listening = null
+        if (!on) { _hearing.value = null; return }
+        if (!editing) setEditing(true)
+        session?.let { s -> if (s.state.mode != InputMode.NOTE) act { it.setMode(InputMode.NOTE) } }
+        _hearing.value = ""
+        val segmenter = com.stave.domain.audio.PitchSegmenter()
+        listening = viewModelScope.launch {
+            runCatching {
+                tuner.frequencies().collect { f ->
+                    _hearing.value = f?.let { hz -> pitchName(Math.round(69 + 12 * kotlin.math.ln(hz / 440f) / kotlin.math.ln(2f))) } ?: ""
+                    val midi = segmenter.push(f) ?: return@collect
+                    val s = session ?: return@collect
+                    if (s.state.mode != InputMode.NOTE) return@collect
+                    val part = s.score.partOf(s.state.cursor.staff)
+                    // The microphone hears sounding pitch; entry takes the pitch as the player reads it.
+                    val written = midi + if (part == null || part.percussion || s.score.concertPitch) 0 else part.transposition.semitones
+                    actSilently { it.midiNote(written, false) }
+                }
+            }.onFailure { e -> if (e !is kotlinx.coroutines.CancellationException) _messages.tryEmit(e.message ?: "The microphone isn't available") }
+            _hearing.value = null
+        }
+    }
+
+    private fun pitchName(midi: Int): String = listOf("C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B")[Math.floorMod(midi, 12)] + (midi / 12 - 1)
+
     // ---------------------------------------------------------------- real-time recording
 
     private class Recording(
@@ -379,6 +421,18 @@ class NotationViewModel @AssistedInject constructor(
         val open: HashMap<Int, Pair<Fraction, Int>> = HashMap(),
     )
     private var recording: Recording? = null
+    /** The last tick heard and when, so a key can be placed by when it was pressed rather than when it was handled. */
+    @Volatile private var heardTick: Long? = null
+    @Volatile private var heardNanos = 0L
+
+    /** Where in the score a key pressed at [nanos] falls: the last heard tick moved on by the time since, at the tempo there. */
+    private fun positionAtNanos(nanos: Long): Fraction? {
+        val perf = performance ?: return null
+        val tick = heardTick ?: return null
+        val seconds = (nanos - heardNanos) / 1e9 * (_playback.value.tempoPercent / 100.0)
+        val moved = tick + Math.round(seconds * perf.tempo.qpmAt(tick) / 60.0 * Fraction.PPQ)
+        return perf.positionAt(moved.coerceAtLeast(0))?.let { (m, off) -> playStarts.getOrNull(m)?.plus(off) }
+    }
 
     /**
      * Plays the score from the start of the cursor's bar, after a bar of count-in with the
@@ -400,7 +454,7 @@ class NotationViewModel @AssistedInject constructor(
 
     private fun recordKey(rec: Recording, k: com.stave.data.audio.MidiKey) {
         // During the count-in there is no playhead yet: nothing to place.
-        val at = (_playhead.value ?: return) - rec.at
+        val at = (positionAtNanos(k.nanos) ?: return) - rec.at
         if (at.isNegative) return
         if (k.down) rec.open[k.key] = at to k.velocity
         else rec.open.remove(k.key)?.let { (start, vel) -> if (at > start) rec.notes += Triple(start, at, k.key to vel) }
@@ -451,6 +505,7 @@ class NotationViewModel @AssistedInject constructor(
     private inline fun actSilently(block: (EditorSession) -> Effect) {
         val s = session ?: return
         val effect = block(s)
+        if (effect.sound.isNotEmpty()) say(spokenNotes(s, effect.sound))
         effect.message?.let { _messages.tryEmit(it) }
         publish(SystemClock.uptimeMillis())
     }
@@ -515,8 +570,8 @@ class NotationViewModel @AssistedInject constructor(
             android.view.KeyEvent.KEYCODE_FORWARD_DEL, android.view.KeyEvent.KEYCODE_DEL -> delete()
             android.view.KeyEvent.KEYCODE_DPAD_UP -> act { it.stepPitch(1) }
             android.view.KeyEvent.KEYCODE_DPAD_DOWN -> act { it.stepPitch(-1) }
-            android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> act { if (noteInput) it.stepCursor(1) else it.stepSelection(1, shift) }
-            android.view.KeyEvent.KEYCODE_DPAD_LEFT -> act { if (noteInput) it.stepCursor(-1) else it.stepSelection(-1, shift) }
+            android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> { act { if (noteInput) it.stepCursor(1) else it.stepSelection(1, shift) }; if (noteInput) say(spokenCursor(s)) }
+            android.view.KeyEvent.KEYCODE_DPAD_LEFT -> { act { if (noteInput) it.stepCursor(-1) else it.stepSelection(-1, shift) }; if (noteInput) say(spokenCursor(s)) }
             else -> return false
         }
         return true
@@ -629,8 +684,33 @@ class NotationViewModel @AssistedInject constructor(
         val effect = block(s)
         lastEditMs = SystemClock.uptimeMillis() - started
         if (effect.sound.isNotEmpty() && soundOn) sound(effect.sound)
-        effect.message?.let { _messages.tryEmit(it) }
+        if (effect.sound.isNotEmpty()) say(spokenNotes(s, effect.sound))
+        effect.message?.let { _messages.tryEmit(it); say(it) }
         publish(started)
+    }
+
+    /** What TalkBack says after an action (a polite live region on the screen reads it). */
+    data class Spoken(val text: String, val serial: Int)
+    private val _spoken = MutableStateFlow<Spoken?>(null)
+    val spoken: StateFlow<Spoken?> = _spoken.asStateFlow()
+    private var spokenSerial = 0
+    private fun say(text: String) { _spoken.value = Spoken(text, ++spokenSerial) }
+
+    /** "F sharp 4 and A 4, quarter note": the notes just written or selected, spelled in the key. */
+    private fun spokenNotes(s: EditorSession, midis: List<Int>): String {
+        val key = s.state.key
+        val names = midis.sorted().joinToString(" and ") { com.stave.notation.model.Spelling.spell(it, key).spoken }
+        return if (s.state.mode == InputMode.NOTE) "$names, ${com.stave.notation.model.Duration(s.state.duration, s.state.dots).spoken}" else names
+    }
+
+    /** "Measure 3, beat 2": where the cursor is, after moving it from the keyboard. */
+    private fun spokenCursor(s: EditorSession): String {
+        val score = s.score
+        val at = s.state.cursor.at
+        val m = Timeline.measureAt(score, at).coerceAtMost(score.measureCount - 1)
+        val beat = (at - Timeline.starts(score)[m]) / Fraction.of(1, score.timeAt(m).denominator)
+        val b = if (beat.den == 1L) "${beat.num + 1}" else String.format(java.util.Locale.ROOT, "%.2f", beat.num.toDouble() / beat.den + 1).trimEnd('0').trimEnd('.')
+        return if (m >= score.measureCount - 1 && at >= Timeline.total(score)) "End of the score" else "Measure ${m + 1}, beat $b"
     }
 
     // ================================================================ state
@@ -722,6 +802,7 @@ class NotationViewModel @AssistedInject constructor(
         player.stop()
         player.detach()
         midi.detach()
+        listening?.cancel()
         if (previewOpen) { preview.close(); previewOpen = false }
         val e = entry; val st = store; val score = session?.score
         if (e != null && st != null && score != null) {

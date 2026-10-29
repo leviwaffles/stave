@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.Piano
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.ViewWeek
 import androidx.compose.material.icons.automirrored.outlined.WrapText
 import androidx.compose.material.icons.outlined.InsertPageBreak
@@ -75,6 +76,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.type
@@ -158,7 +160,22 @@ internal fun NotationContent(ui: NotationUi, viewModel: NotationViewModel?, mess
             val playback = viewModel?.playback?.collectAsStateWithLifecycle()?.value ?: PlaybackUi()
             var exporting by remember { mutableStateOf(false) }
             var midiSheet by remember { mutableStateOf(false) }
-            TopBar(ready, viewModel, playback, onBack, onExport = if (exports != null) ({ exporting = true }) else null, onMidi = { midiSheet = true }) { setup = true }
+            val (micGranted, askMic) = com.stave.ui.tools.rememberMicPermission()
+            var wantMic by remember { mutableStateOf(false) }
+            LaunchedEffect(micGranted, wantMic) { if (wantMic && micGranted) { wantMic = false; viewModel?.setListening(true) } }
+            val hearing = viewModel?.hearing?.collectAsStateWithLifecycle()?.value
+            // TalkBack hears what was just written (and where the cursor went) through a polite live region.
+            val spoken = viewModel?.spoken?.collectAsStateWithLifecycle()?.value
+            // Laid out at no size so it never moves the screen.
+            Box(Modifier.layout { m, c -> val p = m.measure(c); layout(0, 0) { p.place(0, 0) } }.size(1.dp).semantics {
+                liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite
+                // A zero-width space alternates so the same words twice are still read twice.
+                contentDescription = spoken?.let { it.text + "200B".repeat(it.serial % 2) } ?: ""
+            })
+            TopBar(ready, viewModel, playback, onBack, onExport = if (exports != null) ({ exporting = true }) else null, onMidi = { midiSheet = true }, onListen = { if (micGranted) viewModel?.setListening(true) else { wantMic = true; askMic() } }) { setup = true }
+            AnimatedVisibility(hearing != null, enter = expandVertically(StaveMotion.size) + fadeIn(), exit = shrinkVertically(StaveMotion.size) + fadeOut()) {
+                ListeningStrip(hearing.orEmpty()) { viewModel?.setListening(false) }
+            }
             if (midiSheet && viewModel != null) MidiSheet(viewModel) { midiSheet = false }
             if (exporting && ready != null && exports != null) ExportSheet(ready.score, ready.title, ready.partView, exports) { exporting = false }
             if (ready != null && viewModel != null) {
@@ -263,7 +280,7 @@ private fun EditableScore(s: NotationUi.Ready, vm: NotationViewModel?, paper: Co
 }
 
 @Composable
-private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, playback: PlaybackUi, onBack: () -> Unit, onExport: (() -> Unit)? = null, onMidi: () -> Unit = {}, onSetup: () -> Unit) {
+private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, playback: PlaybackUi, onBack: () -> Unit, onExport: (() -> Unit)? = null, onMidi: () -> Unit = {}, onListen: () -> Unit = {}, onSetup: () -> Unit) {
     val haptics = rememberHaptics()
     val editing = ready?.editing == true
     Row(Modifier.fillMaxWidth().height(BarHeight), verticalAlignment = Alignment.CenterVertically) {
@@ -321,6 +338,7 @@ private fun TopBar(ready: NotationUi.Ready?, vm: NotationViewModel?, playback: P
                         )
                         DropdownMenuItem(text = { Text("Score setup") }, leadingIcon = { Icon(Icons.Outlined.Tune, null) }, onClick = { menu = false; onSetup() })
                         DropdownMenuItem(text = { Text("Playback options") }, leadingIcon = { Icon(Icons.Outlined.GraphicEq, null) }, onClick = { menu = false; vm.setPlaybackPanel(true) })
+                        DropdownMenuItem(text = { Text("Sing or play notes in") }, leadingIcon = { Icon(Icons.Outlined.Mic, null) }, onClick = { menu = false; onListen() })
                         DropdownMenuItem(text = { Text("MIDI keyboard…") }, leadingIcon = { Icon(Icons.Outlined.Piano, null) }, onClick = { menu = false; onMidi() })
                         if (onExport != null) DropdownMenuItem(text = { Text("Export…") }, leadingIcon = { Icon(Icons.Outlined.IosShare, null) }, onClick = { menu = false; onExport() })
                         PartsMenuItems(ready.score, ready.partView) { menu = false; vm.showPart(it) }

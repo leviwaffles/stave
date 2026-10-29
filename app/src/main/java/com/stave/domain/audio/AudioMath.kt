@@ -161,3 +161,31 @@ object Yin {
         return sampleRate / better
     }
 }
+
+/**
+ * Turns a stream of detected pitches (about 20 a second, null for silence) into notes for
+ * writing: a note counts once it has held steady for [steady] readings, and is written once. The
+ * same note again needs a break first (silence, or another note), so a long held note is one note.
+ */
+class PitchSegmenter(private val a4: Float = 440f, private val steady: Int = 3) {
+    private var candidate: Int? = null
+    private var count = 0
+    private var written: Int? = null
+    private var silent = 0
+
+    /** The MIDI note to write now, if this reading completes one. */
+    fun push(frequency: Float?): Int? {
+        if (frequency == null || frequency <= 0f) {
+            if (++silent >= 2) { written = null; candidate = null; count = 0 }
+            return null
+        }
+        silent = 0
+        val midi = Math.round(69 + 12 * kotlin.math.ln(frequency / a4) / kotlin.math.ln(2f))
+        if (midi != candidate) { candidate = midi; count = 1 } else count++
+        if (count == steady && midi != written) {
+            written = midi
+            return midi
+        }
+        return null
+    }
+}

@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -175,4 +176,21 @@ private fun panText(pan: Float): String = when {
     pan < -0.05f -> "${(-pan * 100).roundToInt()} percent left"
     pan > 0.05f -> "${(pan * 100).roundToInt()} percent right"
     else -> "centre"
+}
+
+/** Shown while the microphone writes notes: what it hears now, and Stop. */
+@Composable
+fun ListeningStrip(hearing: String, onStop: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(44.dp).background(MaterialTheme.colorScheme.surfaceVariant).padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("● Listening", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelLarge)
+        Text(
+            if (hearing.isEmpty()) "  sing or play a note" else "  hearing $hearing",
+            style = SubtleText,
+            modifier = Modifier.weight(1f).semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+        )
+        androidx.compose.material3.TextButton(onClick = onStop) { Text("Stop") }
+    }
 }

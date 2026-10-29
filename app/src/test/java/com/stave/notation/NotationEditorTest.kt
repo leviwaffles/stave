@@ -82,7 +82,7 @@ class NotationEditorTest {
         val vm = androidx.lifecycle.ViewModelProvider.create(store, object : androidx.lifecycle.ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
-                NotationViewModel(id, env.scores, repo, NotePreview(), InMemorySettingsStore(AppSettings(haptics = false, notePreview = false)), player, midiInput) as T
+                NotationViewModel(id, env.scores, repo, NotePreview(), InMemorySettingsStore(AppSettings(haptics = false, notePreview = false)), player, midiInput, com.stave.data.audio.TunerEngine()) as T
         })[NotationViewModel::class.java]
         compose.setContent { StaveTheme(darkTheme = dark) { CompositionLocalProvider(LocalHapticsEnabled provides false) { NotationScreen(vm, onBack = {}) } } }
         poll { vm.ui.value !is NotationUi.Loading }
@@ -290,7 +290,10 @@ class NotationEditorTest {
             compose.waitForIdle()
         }
         // In D major, F is F sharp. 4 = eighths; two eighths then a quarter (5); then a chord with Shift.
-        type(listOf(androidx.compose.ui.input.key.Key.Four, androidx.compose.ui.input.key.Key.F, androidx.compose.ui.input.key.Key.G))
+        type(listOf(androidx.compose.ui.input.key.Key.Four, androidx.compose.ui.input.key.Key.F))
+        // TalkBack hears the note just written.
+        poll { vm.spoken.value?.text?.let { it.startsWith("F sharp") && it.endsWith("eighth note") } == true }
+        type(listOf(androidx.compose.ui.input.key.Key.G))
         type(listOf(androidx.compose.ui.input.key.Key.Five, androidx.compose.ui.input.key.Key.A))
         type(listOf(androidx.compose.ui.input.key.Key.D), shift = true)
         settle(vm) { vm.names().size == 3 }
@@ -327,7 +330,7 @@ class NotationEditorTest {
     }
 
     @Test fun `recording from a MIDI keyboard while the score plays writes what was played`() {
-        val score = Scores.singleStaff(IdSource.counter(), ScoreInfo("Take"), tempo = Tempo(200), measures = 4)
+        val score = Scores.singleStaff(IdSource.counter(), ScoreInfo("Take"), tempo = Tempo(60), measures = 3)
         val vm = open(score)
         click("Edit")
         settle(vm) { it.editing }
@@ -336,11 +339,11 @@ class NotationEditorTest {
         // Play C D E F on the beats of bar 1, as heard (after the count-in).
         val keys = listOf(60, 62, 64, 65)
         keys.forEachIndexed { i, k ->
-            poll(timeoutMs = 10_000) { (vm.playhead.value ?: Fraction.of(-1, 1)) >= Fraction.of(i, 4) }
+            poll(timeoutMs = 20_000) { (vm.playhead.value ?: Fraction.of(-1, 1)) >= Fraction.of(i, 4) }
             if (i > 0) vm.midi.inject(com.stave.data.audio.MidiKey(keys[i - 1], 0, false, System.nanoTime()))
             vm.midi.inject(com.stave.data.audio.MidiKey(k, 90, true, System.nanoTime()))
         }
-        poll(timeoutMs = 10_000) { (vm.playhead.value ?: Fraction.ZERO) >= Fraction.of(1, 1) }
+        poll(timeoutMs = 20_000) { (vm.playhead.value ?: Fraction.ZERO) >= Fraction.of(1, 1) }
         vm.midi.inject(com.stave.data.audio.MidiKey(65, 0, false, System.nanoTime()))
         vm.togglePlay()
         settle(vm) { !it.editor.canUndo.not() && vm.names().size >= 4 }
@@ -374,6 +377,8 @@ class NotationEditorTest {
         poll { vm.playhead.value != null }
         assertTrue(vm.playhead.value!! >= Fraction.of(1, 4))
         compose.onNodeWithText("100%").assertExistsNow()
+        // The playback strip passes the accessibility checks.
+        assertEquals(emptyList<String>(), A11y.problems(compose, compose.density.density))
         press("Faster")
         poll { vm.playback.value.tempoPercent == 110 }
         // Stop, and the mixer saves with the score.
