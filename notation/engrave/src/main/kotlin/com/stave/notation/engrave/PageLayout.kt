@@ -134,16 +134,20 @@ class PageLayout(private val engraver: StaffLayout) {
 
     /** Lays out one line, nudging the stretch so the system ends exactly at the right margin. */
     private fun justify(score: Score, staves: List<Staff>, line: Line, width: Double): SystemLayout {
-        // Find the stretch by measuring (cheap), then draw the line once at the stretch chosen.
-        var stretch = line.stretch
+        // Find the stretch by measuring, then draw the line once at the stretch chosen. Widths at
+        // stretch 1 and 2 are known from line breaking, so start between them, then home in.
+        val w1 = engraver.width(score, staves, line.from, line.to, 1.0)
+        if (line.stretch == 1.0 && w1 < width) return engraver.layout(score, staves, line.from, line.to, 1.0) // a ragged last line
+        val w2 = engraver.width(score, staves, line.from, line.to, 2.0)
+        var stretch = if (w2 - w1 > 0.01) max(0.5, 1 + (width - w1) / (w2 - w1)) else line.stretch
         var w = engraver.width(score, staves, line.from, line.to, stretch)
-        val ragged = stretch == 1.0 && w < width
-        if (!ragged) for (attempt in 0 until 2) {
-            val error = width - w
-            if (abs(error) < 0.15) break
-            val flex = (engraver.width(score, staves, line.from, line.to, stretch + 0.5) - w) / 0.5
-            if (flex <= 0.01) break
-            stretch = max(0.5, stretch + error / flex)
+        var prev = if (abs(stretch - 1) < abs(stretch - 2)) 1.0 to w1 else 2.0 to w2
+        for (attempt in 0 until 3) {
+            if (abs(width - w) < 0.15) break
+            val (ps, pw) = prev
+            if (abs(w - pw) < 1e-6 || abs(stretch - ps) < 1e-6) break
+            prev = stretch to w
+            stretch = max(0.5, stretch + (width - w) * (stretch - ps) / (w - pw))
             w = engraver.width(score, staves, line.from, line.to, stretch)
         }
         return engraver.layout(score, staves, line.from, line.to, stretch)

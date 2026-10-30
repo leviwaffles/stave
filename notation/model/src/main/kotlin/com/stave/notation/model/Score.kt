@@ -245,9 +245,20 @@ data class Score(
 
     val measureCount get() = measures.size
 
-    fun timeAt(measure: Int): TimeSignature = measures.subList(0, measure + 1).last { it.time != null }.time!!
-    fun keyAt(measure: Int): KeySignature = measures.subList(0, measure + 1).last { it.key != null }.key!!
-    fun tempoAt(measure: Int): Tempo? = measures.subList(0, measure + 1).lastOrNull { it.tempo != null }?.tempo
+    fun timeAt(measure: Int): TimeSignature = measures[timeFrom[measure]].time!!
+    fun keyAt(measure: Int): KeySignature = measures[keyFrom[measure]].key!!
+    fun tempoAt(measure: Int): Tempo? = tempoFrom[measure].takeIf { it >= 0 }?.let { measures[it].tempo }
+
+    // Which bar's meter, key and tempo are in force at each bar, found once per score: layout asks
+    // for them for every bar and staff, and searching back each time was slow in long scores.
+    private val timeFrom: IntArray by lazy { lastSet { it.time != null } }
+    private val keyFrom: IntArray by lazy { lastSet { it.key != null } }
+    private val tempoFrom: IntArray by lazy { lastSet { it.tempo != null } }
+
+    private inline fun lastSet(set: (MeasureInfo) -> Boolean): IntArray {
+        var last = -1
+        return IntArray(measures.size) { m -> if (set(measures[m])) last = m; last }
+    }
 
     /** How long bar [measure] actually is (a pickup is shorter than its meter). */
     fun lengthOf(measure: Int): Fraction = measures[measure].actualLength ?: timeAt(measure).measureLength

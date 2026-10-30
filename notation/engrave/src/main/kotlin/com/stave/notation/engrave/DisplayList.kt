@@ -77,6 +77,8 @@ data class SystemLayout(
     val staves: List<StaffBand> = emptyList(),
     /** Notes drawn in a warning colour (out of the instrument's range), and patches drawn in paper colour. */
     val tints: Map<ElementId, Tint> = emptyMap(),
+    /** Each staff's own ink extents (top, bottom, ...), before any sharing: for lining up continuous view's segments. */
+    val bandExtents: List<Double> = emptyList(),
 ) {
     /** The band for [staff], or the only staff. */
     fun band(staff: ElementId): StaffBand? = staves.firstOrNull { it.staff == staff }

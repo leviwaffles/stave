@@ -332,6 +332,18 @@ pause for review. **No control appears before it works end to end.**
 - USB/Bluetooth MIDI step-time and real-time recording, hardware keyboard shortcuts,
   microphone pitch entry (reusing YIN), accessibility pass (spoken score navigation:
   "Measure 4, beat 2, quarter note, F sharp 4"), performance against targets, complete goldens.
+- **Done 2026-10-29** (checked on the S20 with a 200-bar, 23-staff orchestral score). Hardware
+  keyboard shortcuts; USB and Bluetooth MIDI keyboards for step entry (chords from keys played
+  together) and real-time recording against playback; singing or playing notes in through the
+  microphone; TalkBack announces what was written and where the cursor is, and exposes each note in
+  view. Performance: big scores open in ~100 MB (engraver caches budgeted by size), page view shrinks
+  the staff size when a system is taller than the page, continuous view is laid out in segments of
+  about 8 bars (split only where nothing crosses the bar line, staves level across them), and cache
+  keys compare bars by identity. On the S20 with that score: scrolling at 60 fps (1–3% late frames)
+  in both views; a tapped note is laid out and shown in ~27 ms (median) in continuous view and ~40 ms
+  in page view (occasional 400–500 ms when line breaks or staff extents change); note preview on a
+  fast audio track with 21 ms output latency. Goldens re-recorded for music symbols drawn as text.
+  Not yet: pinch zoom measured by hand only.
 
 **Honest scale note**: this is a large program (the engraving engine and MusicXML alone are
 substantial). Phases 3, 4 and 7 will each take several sessions. I'll keep phases shippable and

@@ -112,6 +112,7 @@ import com.stave.ui.notation.editor.InputMode
 import com.stave.ui.theme.StaveMotion
 import com.stave.ui.theme.StavePalette
 import com.stave.ui.theme.StaveTheme
+import kotlin.reflect.KClass
 import kotlinx.coroutines.delay
 
 /** The editor's top bar: 40 dp, with 40 dp icon cells. */
@@ -198,13 +199,17 @@ internal fun NotationContent(ui: NotationUi, viewModel: NotationViewModel?, mess
             }
             val score: @Composable (Modifier) -> Unit = { m ->
                 Box(m.background(paper)) {
-                    AnimatedContent(ui, contentKey = { it::class }, transitionSpec = { fadeIn(StaveMotion.calm()) togetherWith fadeOut(StaveMotion.snappy()) }, label = "score") { s ->
-                        when (s) {
-                            NotationUi.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = StaveTheme.colors.accent) }
+                    // Fades between loading, failed and ready by kind only: the animation keeps its
+                    // states in a hash map, and hashing a whole big score on every edit stalled the UI.
+                    val latest = remember { HashMap<KClass<out NotationUi>, NotationUi>() }
+                    latest[ui::class] = ui
+                    AnimatedContent(ui::class, transitionSpec = { fadeIn(StaveMotion.calm()) togetherWith fadeOut(StaveMotion.snappy()) }, label = "score") { kind ->
+                        when (val s = latest[kind]) {
+                            NotationUi.Loading, null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = StaveTheme.colors.accent) }
                             is NotationUi.Failed -> Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                                 Text(s.message, style = SubtleText.copy(textAlign = TextAlign.Center))
                             }
-                            is NotationUi.Ready -> EditableScore(s, viewModel, paper)
+                            is NotationUi.Ready -> EditableScore(if (ui is NotationUi.Ready) ui else s, viewModel, paper)
                         }
                     }
                     if (ready != null && viewModel != null && editing && ready.editor.mode == InputMode.SELECT && picker == null) {

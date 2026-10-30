@@ -66,6 +66,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.verticalScrollAxisRange
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.stave.notation.engrave.ContinuousLayout
 import com.stave.notation.engrave.HitTarget
 import com.stave.notation.engrave.Page
 import com.stave.notation.engrave.PagedScore
@@ -101,6 +102,8 @@ class ScoreScene private constructor(val lines: List<PlacedLine>, val pages: Lis
 
     /** The line a touch at scene ([x], [y]) means: the one whose band holds it, else the nearest on that page. */
     fun lineAt(x: Double, y: Double): PlacedLine? {
+        // Continuous view: the segment under the finger (they all share the same height).
+        if (pages.isEmpty() && lines.size > 1) return lines.lastOrNull { x >= it.x } ?: lines.first()
         val page = pages.firstOrNull { y >= it.y && y <= it.y + it.page.height }
         val candidates = if (page == null) lines else lines.filter { it.y >= page.y && it.y <= page.y + page.page.height }
         return candidates.minByOrNull { l ->
@@ -113,6 +116,11 @@ class ScoreScene private constructor(val lines: List<PlacedLine>, val pages: Lis
     fun lineFor(measure: Int): PlacedLine? = lines.firstOrNull { measure in it.first..it.last } ?: lines.lastOrNull()
 
     companion object {
+        /** Continuous view: the line's segments end to end, their staves level. */
+        fun continuous(line: ContinuousLayout) =
+            ScoreScene(line.segments.map { PlacedLine(it.layout, it.x, -line.top) }, emptyList(), line.width, line.bottom - line.top)
+
+        /** One system on its own (tests and previews). */
         fun continuous(layout: SystemLayout) = ScoreScene(listOf(PlacedLine(layout, 0.0, -layout.top)), emptyList(), layout.width, layout.bottom - layout.top)
 
         fun pages(paged: PagedScore): ScoreScene {

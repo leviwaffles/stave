@@ -322,11 +322,28 @@ internal val END_MARKS = setOf(Mark.FERMATA, Mark.BREATH)
 /** Keeps spanners pointing at things that still exist. */
 object Cleanup {
     fun spanners(score: Score): Score {
+        if (score.spanners.isEmpty() && score.markings.isEmpty()) return score
+        // Only the ids something points at need finding (a handful, in a score of thousands of notes).
+        val wanted = HashSet<ElementId>()
+        score.spanners.forEach { s ->
+            when (s) {
+                is Tie -> { wanted += s.from; wanted += s.to }
+                is Slur -> { wanted += s.from; wanted += s.to }
+                is Hairpin -> { wanted += s.from; wanted += s.to }
+            }
+        }
+        score.markings.forEach { wanted += it.event }
         val notes = HashSet<ElementId>()
         val chords = HashSet<ElementId>() // slurs join notes, so a slur ending on a rest goes
-        score.allStaves.forEach { (_, s) -> s.measures.forEach { m -> m.voices.forEach { v -> v.events.forEach { e -> if (e is Chord) { chords += e.id; e.notes.forEach { notes += it.id } } } } } }
         val events = HashSet<ElementId>()
-        score.allStaves.forEach { (_, s) -> s.measures.forEach { m -> m.voices.forEach { v -> v.events.forEach { e -> events += e.id } } } }
+        var found = 0
+        run search@{
+            score.allStaves.forEach { (_, s) -> s.measures.forEach { m -> m.voices.forEach { v -> v.events.forEach { e ->
+                if (e.id in wanted) { events += e.id; found++; if (e is Chord) chords += e.id }
+                if (e is Chord) e.notes.forEach { if (it.id in wanted) { notes += it.id; found++ } }
+                if (found >= wanted.size) return@search
+            } } } }
+        }
         val kept = score.spanners.filter { s ->
             when (s) {
                 is Tie -> s.from in notes && s.to in notes && s.from != s.to

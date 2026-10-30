@@ -86,23 +86,43 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         from: Int = 0,
         to: Int = score.measureCount - 1,
         stretch: Double = 1.0,
+    ): SystemLayout = system(score, staves, from, to, stretch, head = true, tail = true, extents = null, keep = true)
+
+    /**
+     * One line, from the cache when nothing it shows has changed (after an edit only the line or
+     * segment that was edited is laid out again). [head]: it opens with clef, key and names (not a
+     * continuing segment of continuous view); [tail]: it closes the line (courtesy signatures).
+     * [extents]: stack the staves for these per-staff ink extents (top, bottom, ...) instead of
+     * their own, so the segments of continuous view line up.
+     */
+    private fun system(
+        score: Score, staves: List<Staff>, from: Int, to: Int, stretch: Double,
+        head: Boolean, tail: Boolean, extents: List<Double>?, keep: Boolean,
     ): SystemLayout {
-        // A whole line comes from the cache when nothing it shows has changed (page view after an
-        // edit re-lays out only the line that was edited, and lines whose breaks moved).
-        val key = SystemKey(
-            from, to, stretch, staves.map { it.measures.subList(from, to + 1) }, score.measures.subList(from, minOf(to + 2, score.measureCount)),
-            staves.map { s -> (from..minOf(to + 1, score.measureCount - 1)).map { s.clefAt(it) } }, staves.map { score.partOf(it.id) },
-            score.keyAt(from), score.timeAt(from), score.tempoAt(from), score.spanners, score.markings, to + 1 < score.measureCount, score.concertPitch,
-        )
+        val key = systemKey(score, staves, from, to, stretch, head, tail, extents)
         synchronized(systems) { systems[key] }?.let { return it }
-        return layoutSystem(score, staves, from, to, stretch).also { synchronized(systems) { systems[key] = it } }
+        return layoutSystem(score, staves, from, to, stretch, head = head, tail = tail, extents = extents).also { if (keep) synchronized(systems) { systems[key] = it } }
     }
 
+    private fun systemKey(score: Score, staves: List<Staff>, from: Int, to: Int, stretch: Double, head: Boolean, tail: Boolean, extents: List<Double>?): SystemKey {
+        val index = spanIndex(score, staves)
+        val content = ArrayList<Any?>(staves.size * (to - from + 1))
+        staves.forEach { s -> for (m in from..to) content += s.measures[m] }
+        return SystemKey(
+            from, to, stretch, head, tail, extents,
+            Same(content), Same(score.measures.subList(from, minOf(to + 2, score.measureCount))),
+            staves.map { s -> (from..minOf(to + 1, score.measureCount - 1)).map { s.clefAt(it) } }, staves.map { score.partOf(it.id)?.copy(staves = emptyList()) },
+            score.keyAt(from), score.timeAt(from), score.tempoAt(from), Same(index.spannersIn(from, to)), Same(index.markingsIn(from, to)),
+            to + 1 < score.measureCount, score.concertPitch,
+        )
+    }
+
+    // Bars, bar infos, spanners and marks compare by identity: an edit replaces only what it changed.
     private data class SystemKey(
-        val from: Int, val to: Int, val stretch: Double,
-        val content: List<List<MeasureContent>>, val infos: List<MeasureInfo>, val clefs: List<List<Clef>>, val parts: List<Part?>,
+        val from: Int, val to: Int, val stretch: Double, val head: Boolean, val tail: Boolean, val extents: List<Double>?,
+        val content: Same, val infos: Same, val clefs: List<List<Clef>>, val parts: List<Part?>,
         val key: KeySignature, val time: TimeSignature, val tempo: Tempo?,
-        val spanners: List<Spanner>, val markings: List<Marking>, val hasNext: Boolean, val concert: Boolean,
+        val spanners: Same, val markings: Same, val hasNext: Boolean, val concert: Boolean,
     )
 
     // Caches are limited by how much they hold, not how many entries: a line of an orchestral score
@@ -112,9 +132,78 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
 
     private val systems = BudgetCache<SystemKey, SystemLayout>(LINE_ITEM_BUDGET) { it.items.size + it.hits.size }
 
+    // ---------------------------------------------------------------- continuous view
+
+    /** Each staff's bar index, kept while its bars are unchanged (an edit changes one staff). */
+    private val staffBars = BudgetCache<Same, StaffBars>(512) { 1 }
+    private val spanIndexes = BudgetCache<Same, SpanIndex>(8) { 1 }
+
+    private fun spanIndex(score: Score, staves: List<Staff>): SpanIndex {
+        val bars = staves.map { s ->
+            val k = Same(listOf(s.measures))
+            synchronized(staffBars) { staffBars[k] } ?: StaffBars(s).also { synchronized(staffBars) { staffBars[k] = it } }
+        }
+        val key = Same(listOf<Any?>(score.spanners, score.markings, score.measures) + bars)
+        return synchronized(spanIndexes) { spanIndexes[key] } ?: SpanIndex(score, bars).also { synchronized(spanIndexes) { spanIndexes[key] = it } }
+    }
+
+    /** The staff extents continuous view's segments last shared, per set of staves. */
+    private val sharedExtents = java.util.concurrent.ConcurrentHashMap<List<ElementId>, List<Double>>()
+
+    /**
+     * Continuous view: the whole score as one line. A long score is laid out in segments of about
+     * [SEGMENT_BARS] bars, so an edit lays out only its own segment again. Segments split only at
+     * bar lines nothing crosses (no tie, slur, hairpin, ending or lyric line), and all stack their
+     * staves for the same extents, so the staves run straight across.
+     */
+    fun continuous(score: Score, staves: List<Staff> = score.allStaves.map { it.second }): ContinuousLayout {
+        val n = score.measureCount
+        if (n <= 2 * SEGMENT_BARS) {
+            val l = layout(score, staves)
+            return ContinuousLayout(listOf(PlacedSegment(l, 0.0)), l.width, l.top, l.bottom)
+        }
+        val crossing = spanIndex(score, staves).crossing
+        // Each segment ends at the first bar line from its grid point on that nothing crosses, so
+        // an edit moves at most the bar lines near it.
+        val ranges = ArrayList<IntRange>()
+        var start = 0
+        var grid = SEGMENT_BARS - 1
+        while (start < n) {
+            var end = maxOf(grid, start)
+            while (end < n - 1 && crossing[end]) end++
+            if (end >= n - 1 - SEGMENT_BARS / 2) end = n - 1
+            ranges += start..end
+            start = end + 1
+            while (grid < start) grid += SEGMENT_BARS
+        }
+        val key = staves.map { it.id }
+        fun lay(extents: List<Double>?, keep: Boolean) = ranges.map { r ->
+            system(score, staves, r.first, r.last, 1.0, head = r.first == 0, tail = r.last == n - 1, extents = extents, keep = keep)
+        }
+        val known = sharedExtents[key]
+        var segments = lay(known, keep = known != null)
+        // The extents to share: the furthest any segment's ink reaches on each staff.
+        val natural = segments.first().bandExtents.indices.map { i ->
+            if (i % 2 == 0) segments.minOf { it.bandExtents.getOrElse(i) { 0.0 } } else segments.maxOf { it.bandExtents.getOrElse(i) { 0.0 } }
+        }
+        // Shared extents only grow while the score is open: a note reaching further out re-stacks
+        // every segment once, but taking it away again doesn't (the staves just keep their room).
+        val grown = if (known == null || known.size != natural.size) natural
+            else natural.indices.map { i -> if (i % 2 == 0) minOf(natural[i], known[i]) else maxOf(natural[i], known[i]) }
+        if (grown != known) {
+            sharedExtents[key] = grown
+            segments = lay(grown, keep = true)
+        }
+        var x = 0.0
+        val placed = segments.map { s -> PlacedSegment(s, x).also { x += s.width - 0.2 } }
+        return ContinuousLayout(placed, x + 0.2, segments.minOf { it.top }, segments.maxOf { it.bottom })
+    }
+
     /** A staff in a system being laid out: its part, place in the part, and its own drawing. */
     private class StaffCtx(val score: Score, val staff: Staff, val part: Part, val index: Int, val inPart: Int) {
         val out = Builder()
+        /** The part without its staves, for cache keys (its staves change with every edit). */
+        val bare: Part by lazy { part.copy(staves = emptyList()) }
         fun clef(m: Int): Clef = if (part.percussion) Clef.PERCUSSION else staff.clefAt(m)
         fun key(m: Int): KeySignature = score.writtenKey(part, m)
     }
@@ -131,16 +220,30 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
      * How wide the line from bar [from] to [to] is at [stretch], without drawing it: for justifying
      * page view's lines, which tries a few stretches before laying out the one it keeps.
      */
-    fun width(score: Score, staves: List<Staff> = score.allStaves.map { it.second }, from: Int, to: Int, stretch: Double): Double =
-        layoutSystem(score, staves, from, to, stretch, measureOnly = true).width
+    fun width(score: Score, staves: List<Staff> = score.allStaves.map { it.second }, from: Int, to: Int, stretch: Double): Double {
+        val key = systemKey(score, staves, from, to, stretch, head = true, tail = true, extents = null)
+        synchronized(lineWidths) { lineWidths[key] }?.let { return it }
+        return layoutSystem(score, staves, from, to, stretch, measureOnly = true).width.also { synchronized(lineWidths) { lineWidths[key] = it } }
+    }
 
-    private fun layoutSystem(score: Score, staves: List<Staff>, from: Int, to: Int, stretch: Double, measureOnly: Boolean = false): SystemLayout {
+    /** Line widths at the stretches justifying tried, so an edit measures only its own line again. */
+    private val lineWidths = BudgetCache<SystemKey, Double>(WIDTH_BUDGET) { 1 }
+
+    private fun layoutSystem(
+        score: Score, staves: List<Staff>, from: Int, to: Int, stretch: Double, measureOnly: Boolean = false,
+        head: Boolean = true, tail: Boolean = true, extents: List<Double>? = null,
+    ): SystemLayout {
         val ctxs = contexts(score, staves)
-        var x = 0.6
-        x = aligned(ctxs, x) { c -> drawClef(c.out, c.clef(from), 0.6) } + 1.0
-        x = aligned(ctxs, x) { c -> if (c.part.percussion) x else drawKey(c.out, c.key(from), c.clef(from), x) }
-        val openingTime = if (from == 0) score.timeAt(0) else score.measures[from].time
-        if (openingTime != null) { val tx = x; x = aligned(ctxs, x) { c -> drawTime(c.out, openingTime, tx) } + 0.4 }
+        var x = 0.0
+        if (head) {
+            x = 0.6
+            x = aligned(ctxs, x) { c -> drawClef(c.out, c.clef(from), 0.6) } + 1.0
+            x = aligned(ctxs, x) { c -> if (c.part.percussion) x else drawKey(c.out, c.key(from), c.clef(from), x) }
+            val openingTime = if (from == 0) score.timeAt(0) else score.measures[from].time
+            if (openingTime != null) { val tx = x; x = aligned(ctxs, x) { c -> drawTime(c.out, openingTime, tx) } + 0.4 }
+        }
+        // A continuing segment treats its first bar like any bar inside a line.
+        val inside = { m: Int -> m > from || !head }
         val openingTempo = if (from == 0) score.tempoAt(0) ?: NO_TEMPO else score.measures[from].tempo
         openingTempo?.let { ctxs[0].out.tempos += it to (x + style.barStart) }
 
@@ -149,18 +252,18 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         for (m in from..to) {
             val info = score.measures[m]
             val start = x
-            if (m > from && ctxs.any { it.clef(m) != it.clef(m - 1) }) {
+            if (inside(m) && ctxs.any { it.clef(m) != it.clef(m - 1) }) {
                 val cx = x
                 x = aligned(ctxs, x) { c -> if (c.clef(m) != c.clef(m - 1)) drawClef(c.out, c.clef(m), cx + 0.5, CHANGE_SIZE) + 0.3 else cx }
             }
-            if (m > from && info.key != null) { val kx = x; x = aligned(ctxs, x) { c -> if (c.part.percussion) kx else drawKey(c.out, c.key(m), c.clef(m), kx + 0.8, previous = c.key(m - 1)) } }
-            if (m > from && info.time != null) { val tx = x; x = aligned(ctxs, x) { c -> drawTime(c.out, info.time!!, tx + 0.8) } }
-            if (info.startRepeat) { val rx = x; x = aligned(ctxs, x) { c -> drawStartRepeat(c.out, rx + if (m == from) 0.6 else 0.0) } - 0.6 }
+            if (inside(m) && info.key != null) { val kx = x; x = aligned(ctxs, x) { c -> if (c.part.percussion) kx else drawKey(c.out, c.key(m), c.clef(m), kx + 0.8, previous = c.key(m - 1)) } }
+            if (inside(m) && info.time != null) { val tx = x; x = aligned(ctxs, x) { c -> drawTime(c.out, info.time!!, tx + 0.8) } }
+            if (info.startRepeat) { val rx = x; x = aligned(ctxs, x) { c -> drawStartRepeat(c.out, rx + if (m == from && head) 0.6 else 0.0) } - 0.6 }
             if (m > from && info.tempo != null) ctxs[0].out.tempos += info.tempo!! to (x + style.barStart)
             val contentLeft = x
             x = if (measureOnly) x + barWidth(score, ctxs, m, stretch) else placeBar(score, ctxs, m, x, stretch)
             // At the end of a line, a clef changing in the next bar is announced before the bar line.
-            if (m == to && m + 1 < score.measureCount && ctxs.any { it.clef(m + 1) != it.clef(m) }) {
+            if (tail && m == to && m + 1 < score.measureCount && ctxs.any { it.clef(m + 1) != it.clef(m) }) {
                 val cx = x
                 x = aligned(ctxs, x) { c -> if (c.clef(m + 1) != c.clef(m)) drawClef(c.out, c.clef(m + 1), cx, CHANGE_SIZE) + 0.4 else cx }
             }
@@ -171,20 +274,20 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
             spans += MeasureSpan(m, start, x, contentLeft, contentRight)
         }
         // Courtesy key and time signatures after the last bar line of a line.
-        if (to + 1 < score.measureCount) {
+        if (tail && to + 1 < score.measureCount) {
             val next = score.measures[to + 1]
             if (next.key != null) { val kx = x; x = aligned(ctxs, x) { c -> if (c.part.percussion) kx else drawKey(c.out, c.key(to + 1), c.clef(to + 1), kx + 0.8, previous = c.key(to)) - 0.4 } }
             if (next.time != null) { val tx = x; x = aligned(ctxs, x) { c -> drawTime(c.out, next.time!!, tx + 0.8) } }
         }
         val width = x + 0.2
-        if (measureOnly) return SystemLayout(emptyList(), emptyList(), emptyList(), width + if (ctxs.size == 1 && ctxs[0].part.tab == null) 0.0 else nameIndent(staffNames(ctxs.map { it.part }.distinctBy { it.id }, from)), top = 0.0, bottom = 0.0)
+        if (measureOnly) return SystemLayout(emptyList(), emptyList(), emptyList(), width + if (!head || (ctxs.size == 1 && ctxs[0].part.tab == null)) 0.0 else nameIndent(staffNames(ctxs.map { it.part }.distinctBy { it.id }, from)), top = 0.0, bottom = 0.0)
         val t = EngravingDefaults.staffLineThickness
         val built = ctxs.map { c ->
             drawTiesAndSlurs(c.out, score, from..to, spans)
             Notations(c.out, score, c.staff, spans, from..to, top = c.index == 0).draw()
             c.out.build((0 until 5).map { LineItem(0.0, it.toDouble(), width - 0.2, it.toDouble(), t) }, spans, width)
         }
-        return SystemStack(score, ctxs, built, spans, barStarts, width, from).assemble()
+        return SystemStack(score, ctxs, built, spans, barStarts, width, from, head, extents).assemble()
     }
 
     /**
@@ -201,11 +304,13 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         val barStarts: List<Double>,
         val width: Double,
         val from: Int,
+        val head: Boolean = true,
+        val extents: List<Double>? = null,
     ) {
         fun assemble(): SystemLayout {
             if (ctxs.size == 1 && ctxs[0].part.tab == null) {
                 val s = built[0]
-                return s.copy(staves = listOf(StaffBand(ctxs[0].staff.id, ctxs[0].part.id, 0.0)), tints = ctxs[0].out.tints.toMap())
+                return s.copy(staves = listOf(StaffBand(ctxs[0].staff.id, ctxs[0].part.id, 0.0)), tints = ctxs[0].out.tints.toMap(), bandExtents = listOf(s.top, s.bottom))
             }
             // Bands: each staff, and a tab staff after a part's last staff when it has tablature.
             class Band(val layout: SystemLayout, val ctx: StaffCtx, val tab: Boolean, var y: Double = 0.0)
@@ -215,23 +320,24 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
                 val tab = c.part.tab
                 if (tab != null && c.inPart == c.part.staves.lastIndex) bands += Band(tabLayout(c, tab), c, true)
             }
-            var prev: Band? = null
-            bands.forEach { b ->
-                val p = prev
-                if (p != null) {
-                    val samePart = p.ctx.part.id == b.ctx.part.id
-                    val pHeight = if (p.tab) p.layout.staves.firstOrNull()?.height ?: 4.0 else 4.0
-                    val minimum = p.y + pHeight + if (b.tab) 4.0 else if (samePart) 6.5 else 7.0
-                    b.y = max(minimum, p.y + p.layout.bottom - b.layout.top + 1.0)
-                }
-                prev = b
+            // Shared extents (the segments of continuous view) or each staff's own.
+            val shared = extents?.takeIf { it.size == bands.size * 2 }
+            fun topOf(i: Int) = shared?.get(2 * i) ?: bands[i].layout.top
+            fun bottomOf(i: Int) = shared?.get(2 * i + 1) ?: bands[i].layout.bottom
+            for (i in 1 until bands.size) {
+                val p = bands[i - 1]; val b = bands[i]
+                val samePart = p.ctx.part.id == b.ctx.part.id
+                val pHeight = if (p.tab) p.layout.staves.firstOrNull()?.height ?: 4.0 else 4.0
+                val minimum = p.y + pHeight + if (b.tab) 4.0 else if (samePart) 6.5 else 7.0
+                b.y = max(minimum, p.y + bottomOf(i - 1) - topOf(i) + 1.0)
             }
             // Names and the brace/bracket area at the left.
             // Names only when several parts share the system; a part on its own carries its name at the top.
             val nameSize = NAME_SIZE
             val partsShown = ctxs.map { it.part }.distinctBy { it.id }
-            val names = staffNames(partsShown, from)
-            val indent = nameIndent(names)
+            // A continuing segment has no names, braces or brackets: they are at the start of the line.
+            val names = if (head) staffNames(partsShown, from) else emptyMap()
+            val indent = if (head) nameIndent(names) else 0.0
             val items = ArrayList<Drawable>()
             val hits = ArrayList<HitTarget>()
             val tints = HashMap<ElementId, Tint>()
@@ -259,7 +365,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
             val last = bands.last()
             val bottom = last.y + (staffBands.last().height)
             // The line at the start of the system.
-            if (bands.size > 1) items += LineItem(indent, top, indent, bottom, thin, null)
+            if (head && bands.size > 1) items += LineItem(indent, top, indent, bottom, thin, null)
             // Bar lines run through each part's staves, and through bracketed groups of parts.
             val groups = groupsOf(partsShown)
             for (i in 0 until bands.size - 1) {
@@ -277,7 +383,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
                 val pBands = staffBands.filter { it.part == p.id && !it.tab }
                 if (pBands.isEmpty()) return@forEach
                 val y1 = pBands.first().y; val y2 = pBands.last().y + 4.0
-                if (pBands.size > 1) {
+                if (head && pBands.size > 1) {
                     val size = (y2 - y1) / 4.0
                     items += GlyphItem(Glyph.BRACE, indent - Glyph.BRACE.width * size - 0.35, y2, size)
                 }
@@ -288,7 +394,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
                     items += TextItem(name, indent - 2.2 - name.length * nameSize * 0.6 - (if (pBands.size > 1) 1.0 else 0.0), mid + nameSize * 0.3, nameSize, TextFace.PLAIN)
                 }
             }
-            groups.forEach { g ->
+            if (head) groups.forEach { g ->
                 val gBands = staffBands.filter { it.part in g && !it.tab }
                 if (gBands.size < 2) return@forEach
                 val y1 = gBands.first().y - 0.6; val y2 = gBands.last().y + 4.6
@@ -306,6 +412,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
                 width + indent,
                 built[0].columns.map { it.copy(x = it.x + indent) },
                 allTop, allBottom, staffBands, tints,
+                bands.flatMap { listOf(it.layout.top, it.layout.bottom) },
             )
         }
 
@@ -413,6 +520,26 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
 
     /** How wide the start of a line beginning at bar [m] is: names, clef, key and time. */
     fun headerWidth(score: Score, staves: List<Staff> = score.allStaves.map { it.second }, m: Int): Double {
+        // Line breaking asks for every bar after each edit: remember them by what they depend on.
+        val bare = bareParts(score)
+        val parts = staves.map { bare[it.id] }
+        val clefs = staves.mapIndexed { i, s -> if (parts[i]?.percussion == true) Clef.PERCUSSION else s.clefAt(m) }
+        val time = if (m == 0) score.timeAt(0) else score.measures[m].time
+        val key = listOf(m == 0, clefs, score.keyAt(m), time, parts, score.concertPitch)
+        synchronized(headers) { headers[key] }?.let { return it }
+        return measureHeader(score, staves, m).also { synchronized(headers) { headers[key] = it } }
+    }
+
+    private val headers = BudgetCache<List<Any?>, Double>(WIDTH_BUDGET) { 1 }
+    private var bareFor: Pair<Any, Map<ElementId, Part>>? = null
+
+    /** Each staff's part without its staves, worked out once per version of the score's parts. */
+    private fun bareParts(score: Score): Map<ElementId, Part> = synchronized(headers) {
+        bareFor?.takeIf { it.first === score.parts }?.second
+            ?: score.parts.flatMap { p -> val b = p.copy(staves = emptyList()); p.staves.map { it.id to b } }.toMap().also { bareFor = score.parts to it }
+    }
+
+    private fun measureHeader(score: Score, staves: List<Staff>, m: Int): Double {
         val ctxs = contexts(score, staves)
         val out = Builder()
         var x = ctxs.maxOf { c -> drawClef(out, c.clef(m), 0.6) } + 1.0
@@ -447,7 +574,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
     /** What a bar's layout depends on; scores share unchanged bars, so these compare quickly. */
     private data class MeasureKey(
         val measure: Int,
-        val content: List<MeasureContent>,
+        val content: Same,
         val length: Fraction,
         val time: TimeSignature,
         val clefs: List<Clef>,
@@ -459,31 +586,49 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
     private val blocks = BudgetCache<MeasureKey, MeasureBlock>(STAFF_BAR_BUDGET) { it.staves.size }
 
     private fun measureKey(score: Score, ctxs: List<StaffCtx>, m: Int, stretch: Double) = MeasureKey(
-        m, ctxs.map { it.staff.measures[m] }, score.lengthOf(m), score.timeAt(m), ctxs.map { it.clef(m) }, ctxs.map { it.key(m) },
-        ctxs.map { it.part.copy(staves = emptyList()) }, stretch,
+        m, Same(ctxs.map { it.staff.measures[m] }), score.lengthOf(m), score.timeAt(m), ctxs.map { it.clef(m) }, ctxs.map { it.key(m) },
+        ctxs.map { it.bare }, stretch,
     )
 
     /** Bar widths alone, for line breaking and justifying, so trying stretches doesn't fill [blocks]. */
     private val widths = BudgetCache<MeasureKey, Double>(WIDTH_BUDGET) { 1 }
+    /** Bars prepared for measuring (never drawn from: drawing changes what was prepared). */
+    private val prepared = BudgetCache<MeasureKey, List<BarPrep>>(RECENT_BUDGET) { it.size }
+
+    /** Bars just measured at a trial stretch: the stretch finally chosen is drawn from these. */
+    private val recent = BudgetCache<MeasureKey, MeasureBlock>(RECENT_BUDGET) { it.staves.size }
 
     private fun barWidth(score: Score, ctxs: List<StaffCtx>, m: Int, stretch: Double): Double {
         val key = measureKey(score, ctxs, m, stretch)
         synchronized(blocks) { blocks[key] }?.let { return it.width }
         synchronized(widths) { widths[key] }?.let { return it }
-        return barBlock(score, ctxs, m, stretch, keep = false).width.also { synchronized(widths) { widths[key] = it } }
+        // Prepare the bar once (kept for the next stretch tried) and space it at this stretch and
+        // at 1 and 2 (line breaking's two), without drawing. Spacing only reads what was prepared.
+        val prepKey = measureKey(score, ctxs, m, 0.0)
+        val preps = synchronized(prepared) { prepared[prepKey] }
+            ?: ctxs.map { c -> prepareBar(score, c, m, HashMap()) }.also { synchronized(prepared) { prepared[prepKey] = it } }
+        var asked = 0.0
+        for (s in linkedSetOf(stretch, 1.0, 2.0)) {
+            val w = spacing(preps, m, score.lengthOf(m), s, ArrayList(), HashMap())
+            synchronized(widths) { widths[measureKey(score, ctxs, m, s)] = w }
+            if (s == stretch) asked = w
+        }
+        return asked
     }
 
     private fun barBlock(score: Score, ctxs: List<StaffCtx>, m: Int, stretch: Double, keep: Boolean = true): MeasureBlock {
         val key = measureKey(score, ctxs, m, stretch)
         synchronized(blocks) { blocks[key] }?.let { return it }
+        // Measured while justifying: drawn now at the stretch chosen, so keep it after all.
+        synchronized(recent) { recent[key] }?.let { if (keep) synchronized(blocks) { blocks[key] = it }; return it }
         val outs = ctxs.map { Builder() }
-        val preps = ctxs.mapIndexed { i, c -> prepareBar(score, c, m) }
+        val preps = ctxs.mapIndexed { i, c -> prepareBar(score, c, m, outs[i].tints) }
         val columns = ArrayList<ColumnX>()
         val width = spaceBar(preps, outs, m, score.lengthOf(m), score.timeAt(m), stretch, columns)
         val block = MeasureBlock(width, columns, outs.map { b ->
             StaffBlock(b.items.toList(), b.hits.toList(), b.chordGeoms.values.toList(), HashMap(b.eventX), HashMap(b.eventRight), HashMap(b.markExtents), HashMap(b.tints), HashMap(b.crossStaff))
         })
-        if (keep) synchronized(blocks) { blocks[key] = block }
+        if (keep) synchronized(blocks) { blocks[key] = block } else synchronized(recent) { recent[key] = block }
         return block
     }
 
@@ -536,7 +681,7 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         return chord.copy(notes = chord.notes.map { n -> n.copy(pitch = score.written(c.part, n.pitch)) })
     }
 
-    private fun prepareBar(score: Score, c: StaffCtx, m: Int): BarPrep {
+    private fun prepareBar(score: Score, c: StaffCtx, m: Int, tints: MutableMap<ElementId, Tint>): BarPrep {
         val content = c.staff.measures[m]
         val length = score.lengthOf(m)
         val time = score.timeAt(m)
@@ -553,8 +698,8 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
         if (comfortable != null && professional != null && !c.part.percussion) {
             content.voices.forEach { v -> v.events.filterIsInstance<Chord>().forEach { ch -> ch.notes.forEach { n ->
                 when {
-                    n.pitch.midi !in professional -> c.out.tints[n.id] = Tint.OUT_OF_RANGE
-                    n.pitch.midi !in comfortable -> c.out.tints[n.id] = Tint.CAUTION
+                    n.pitch.midi !in professional -> tints[n.id] = Tint.OUT_OF_RANGE
+                    n.pitch.midi !in comfortable -> tints[n.id] = Tint.CAUTION
                 }
             } } }
         }
@@ -606,9 +751,17 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
      * event) and draws each staff's events at those places into [outs]. Returns the bar's width.
      */
     private fun spaceBar(preps: List<BarPrep>, outs: List<Builder>, m: Int, length: Fraction, time: TimeSignature, stretch: Double, columns: MutableList<ColumnX>): Double {
-        val active = preps.filter { it.wholeRest == null }
-        var x = style.barStart
         val xs = HashMap<Fraction, Double>()
+        val endX = spacing(preps, m, length, stretch, columns, xs)
+        preps.forEachIndexed { i, prep -> drawBar(outs[i], prep, xs, endX, length) }
+        return endX
+    }
+
+    /** Where each onset goes across every staff, and where the bar's music ends (nothing drawn). */
+    private fun spacing(preps: List<BarPrep>, m: Int, length: Fraction, stretch: Double, columns: MutableList<ColumnX>, xs: MutableMap<Fraction, Double>): Double {
+        val active
+ = preps.filter { it.wholeRest == null }
+        var x = style.barStart
         val endX: Double
         if (active.isEmpty()) {
             endX = 7.0 * stretch
@@ -628,7 +781,6 @@ class StaffLayout(private val style: LayoutStyle = LayoutStyle()) {
             }
             endX = x + style.barEnd - 0.4
         }
-        preps.forEachIndexed { i, prep -> drawBar(outs[i], prep, xs, endX, length) }
         return endX
     }
 
@@ -1580,3 +1732,7 @@ private fun nameIndent(names: Map<ElementId, String>): Double {
     val longest = names.values.maxOfOrNull { it.length } ?: 0
     return (if (longest > 0) longest * NAME_SIZE * 0.6 + 1.2 else 0.0) + 2.4
 }
+/** Continuous view's segment length in bars (scores up to twice this are one segment). */
+private const val SEGMENT_BARS = 8
+/** Bars measured while justifying a line, counted one per staff (a few lines' worth of a big score). */
+private const val RECENT_BUDGET = 800L
