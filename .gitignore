@@ -9,3 +9,6 @@ local.properties
 release.jks
 keystore.properties
 *.apk
+
+# Native build output (holds local paths)
+.cxx/
